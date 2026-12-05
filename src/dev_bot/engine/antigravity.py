@@ -13,6 +13,8 @@ log = logging.getLogger(__name__)
 _TRANSIENT_ERRORS = (
     "empty conversation id",
     "stream was interrupted",
+    "service is currently unavailable",
+    "unavailable (code 503)",
 )
 
 
