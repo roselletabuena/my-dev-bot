@@ -15,6 +15,7 @@ from .orchestrator import RoutingError, route_ticket
 from .pr_description import build_description
 from .prompt import build_repair_prompt
 from .repo import RepoManager, slugify
+from .skills import reported_skills
 from .state import State
 from .workflows import Plan, build_plan
 
@@ -152,6 +153,9 @@ class Pipeline:
             result = self.engine.run(worktree, stage.prompt, self.cfg.engine_timeout_s)
             if not result.ok:
                 return self._fail(issue, f"The coding engine failed{during}: {result.error}", plan.workflow)
+            if "SKILLS READ:" in stage.prompt:  # repo skills were offered: record what the engine says it used
+                used = reported_skills(result.response) or "(not reported)"
+                log.info("%s: %s stage, skills the engine reports reading: %s", issue.key, stage.name, used)
             handback = stage.halts(result.response)
             if handback:  # e.g. a bugfix the agent judged to need a product decision: no code, a human answers
                 return self._bounce(issue, "The bot stopped without changing code", [handback], plan.workflow)

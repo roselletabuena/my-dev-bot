@@ -26,6 +26,13 @@ DESCRIPTION_MAX = 200
 _FRONTMATTER = re.compile(r"\A﻿?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 _TOP_LEVEL_KEY = re.compile(r"^([A-Za-z_][\w-]*):(.*)$")
 _BLOCK_SCALAR = re.compile(r"^[>|][+-]?\s*")
+_SKILLS_READ = re.compile(r"^[ \t*`]*SKILLS READ:(.*)$", re.IGNORECASE | re.MULTILINE)
+
+
+def reported_skills(reply: str) -> str:
+    """What the engine's `SKILLS READ:` line says it opened; empty when the reply has no such line."""
+    found = _SKILLS_READ.search(reply)
+    return found.group(1).strip(" \t\r*`") if found else ""
 
 
 @dataclass(frozen=True)

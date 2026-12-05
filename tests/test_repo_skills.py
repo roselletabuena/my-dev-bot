@@ -20,6 +20,7 @@ from dev_bot.skills import (
     discover_skills,
     gather_guidance,
     parse_frontmatter,
+    reported_skills,
     select_skills,
 )
 
@@ -122,6 +123,13 @@ def test_skill_file_falls_back_to_the_conventional_location(tmp_path):
     assert guide.skill_file("speckit-tasks") == ".agents/skills/speckit-tasks/SKILL.md"
 
 
+def test_reported_skills_reads_the_engines_skills_line():
+    assert reported_skills("SKILLS READ: tdd, accessibility\nDone.\nCLASS: A") == "tdd, accessibility"
+    assert reported_skills("Done.\r\n`SKILLS READ: none`\r\n") == "none"
+    assert reported_skills("Done.") == ""
+    assert reported_skills("SKILLS READ:\nDone.") == ""
+
+
 # -- what the engine is told -----------------------------------------------------------------------
 @pytest.fixture
 def guide(tmp_path) -> Guidance:
@@ -135,7 +143,8 @@ def guide(tmp_path) -> Guidance:
 def test_task_prompt_points_the_engine_at_the_repos_skills(issue, guide):
     prompt = build_task_prompt(issue, RepoConfig(name="a/b"), "", guide)
     assert "- create-component: Scaffold a component. (.agents/skills/create-component/SKILL.md)" in prompt
-    assert "read the SKILL.md of every skill below that applies" in prompt
+    assert "open the SKILL.md of every skill that applies" in prompt
+    assert "SKILLS READ:" in prompt
     assert "git-atomic-commit" not in prompt  # excluded
     assert "Read these files first" in prompt and "- rules.md" in prompt
     assert "skip that step: the bot does it" in prompt  # commit / PR / run steps in a skill are the bot's job

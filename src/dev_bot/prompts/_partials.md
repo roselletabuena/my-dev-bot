@@ -14,10 +14,11 @@ Description:
 {#- What this repo says about how to build in it: its skills, files to read first, and the repo's own rules. Empty when it has none. -#}
 {% macro guidance(guide, repo) %}
 {% if guide.skills %}
-Repository skills (written by this repo's maintainers). Before writing code, read the SKILL.md of every skill below that applies to this ticket and follow it; where two conflict, the more specific one wins:
+Repository skills (written by this repo's maintainers). REQUIRED FIRST STEP, before you create or edit any file: go through the list below, open the SKILL.md of every skill that applies to this ticket's kind of work or to the files you will touch (open the file itself; the one-line description is not enough), and follow it. Where two conflict, the more specific one wins:
 {% for s in guide.skills %}
 - {{ s.name }}{{ (": " ~ s.description) if s.description else "" }} ({{ s.path }})
 {% endfor %}
+In your final reply, include one line `SKILLS READ: <comma-separated names of the skills you opened>`, or `SKILLS READ: none` if none applies. Put it at the start of the reply.
 
 {% endif %}
 {% if guide.read_first %}
