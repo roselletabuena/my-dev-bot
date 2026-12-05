@@ -47,6 +47,11 @@ GitHub (Settings -> SSH and GPG keys -> New SSH key -> key type **Signing Key**)
 token pushes; the bot then signs every commit and GitHub shows it as **Verified**. No signing key
 there means commits are made unsigned, same as before.
 
+## Models
+`[models.<engine>]` in `config.toml` picks a model for each kind of engine call; only the table matching `engine` is used. `config.example.toml` has a full set for both engines: Gemini models for `antigravity`, Claude models for `claude`. Each entry is a model id, or `{ model = "...", effort = "..." }`.
+
+The tasks are `epic_review`, `triage`, `routing`, `specify`, `plan`, `tasks`, `implement`, `bugfix`, `repair`, `repair_escalated` (repair round 3 onwards), `commits` and `pr_text`. A task left out uses `default`. With no table, each CLI uses its own default model.
+
 ## Repos
 A ticket goes to the repo whose `jira_projects` lists the ticket's Jira project, so **one Jira project maps to exactly one repo** (config load fails if two repos claim the same project). To add a repo, add a `[[repos]]` block; `jql = '{projects} AND ...'` expands to `project in ("VS", "DS", ...)` from all repos, so the query needs no edit. `config.example.toml` has a Spec Kit app and a spec-free component library side by side.
 

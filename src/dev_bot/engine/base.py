@@ -1,15 +1,35 @@
 from __future__ import annotations
 
+import copy
 import json
+import logging
 import os
 import shutil
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+log = logging.getLogger("dev_bot")
+
 _SECRET_MARKERS = ("TOKEN", "SECRET", "PASSWORD", "API_KEY", "CREDENTIAL")
 _SECRET_PREFIXES = ("JIRA_", "GITHUB_", "GH_", "SLACK_")
+
+# Every kind of engine call the bot makes. `[models.<engine>]` in the config picks a model for each.
+TASKS = (
+    "epic_review", "triage", "routing", "specify", "plan", "tasks", "implement", "bugfix", "repair", "repair_escalated", "commits", "pr_text",
+)
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_TASK_FALLBACK = {"repair_escalated": "repair"}
+
+
+@dataclass(frozen=True)
+class ModelChoice:
+    """What to pass to the engine CLI. An empty field leaves that setting to the CLI's own default."""
+
+    model: str = ""
+    effort: str = ""
 
 
 def scrubbed_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -34,6 +54,39 @@ class EngineResult:
 
 class CodeEngine(Protocol):
     def run(self, workdir: Path, prompt: str, timeout_s: int) -> EngineResult: ...
+
+
+class ModelRouting:
+    """Per-task model selection for a CLI engine. Without a configured choice nothing is added to the command."""
+
+    models: Mapping[str, ModelChoice]
+    choice: ModelChoice
+
+    def set_models(self, models: Mapping[str, ModelChoice] | None) -> None:
+        self.models = dict(models or {})
+        self.choice = self.models.get("default", ModelChoice())
+
+    def for_task(self, task: str):
+        """This engine with the model configured for `task`, else for its fallback task, else the default."""
+        names = (task, _TASK_FALLBACK.get(task, ""), "default")
+        choice = next((self.models[n] for n in names if n in self.models), ModelChoice())
+        engine = copy.copy(self)
+        engine.choice = choice
+        if self.models:
+            log.info("engine call %s: model %s, effort %s", task, choice.model or "(CLI default)", choice.effort or "(CLI default)")
+        return engine
+
+    def model_args(self) -> list[str]:
+        args = ["--model", self.choice.model] if self.choice.model else []
+        return args + (["--effort", self.choice.effort] if self.choice.effort else [])
+
+
+def for_task(engine: CodeEngine, task: str) -> CodeEngine:
+    """The engine to use for `task`. Engines without model routing are returned unchanged."""
+    select = getattr(engine, "for_task", None)
+    return select(task) if select else engine
+
+
 
 
 def run_cli(

@@ -6,6 +6,9 @@ import tomllib
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
+from .engine.base import EFFORTS, TASKS, ModelChoice
+
+ENGINES = ("antigravity", "claude")
 ALL_WORKFLOWS = ("bugfix", "feature", "amend", "task")
 _JIRA_PROJECT = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 PROJECTS_TOKEN = "{projects}"
@@ -96,6 +99,8 @@ class Config:
     repos: list[RepoConfig]
     secrets: Secrets = field(default_factory=Secrets)
     engine: str = "antigravity"
+    # `[models.<engine>]`: engine name -> task (or "default") -> model. See engine.base.TASKS.
+    models: dict[str, dict[str, ModelChoice]] = field(default_factory=dict)
     engine_timeout_s: int = 900
     max_tickets_per_run: int = 3
     daily_cap: int = 10
@@ -110,6 +115,10 @@ class Config:
     @property
     def paused_file(self) -> Path:
         return self.work_dir / ".bot-paused"
+
+    def engine_models(self) -> dict[str, ModelChoice]:
+        """The per-task models for the engine in use; switching `engine` switches the whole set."""
+        return self.models.get(self.engine, {})
 
     def repo_for(self, jira_project: str) -> RepoConfig | None:
         for repo in self.repos:
@@ -151,6 +160,28 @@ def _repo_from_toml(raw: dict) -> RepoConfig:
     if "name" not in raw:
         raise ConfigError("[[repos]] entry without a name")
     return RepoConfig(**raw)
+
+
+def _models_from_toml(raw: dict) -> dict[str, dict[str, ModelChoice]]:
+    models: dict[str, dict[str, ModelChoice]] = {}
+    for engine, table in raw.items():
+        if engine not in ENGINES or not isinstance(table, dict):
+            raise ConfigError(f"[models]: use [models.<engine>] tables, with engine one of {', '.join(ENGINES)}")
+        models[engine] = {}
+        for task, entry in table.items():
+            where = f"[models.{engine}] {task}"
+            if task != "default" and task not in TASKS:
+                raise ConfigError(f"{where}: unknown task; choose from default, {', '.join(TASKS)}")
+            if isinstance(entry, str):
+                entry = {"model": entry}
+            if not isinstance(entry, dict) or set(entry) - {"model", "effort"}:
+                raise ConfigError(f'{where}: expected "model-id" or {{ model = "...", effort = "..." }}')
+            if not all(isinstance(v, str) and v for v in entry.values()) or not entry:
+                raise ConfigError(f"{where}: model and effort must be non-empty strings")
+            if entry.get("effort", EFFORTS[0]) not in EFFORTS:
+                raise ConfigError(f"{where}: effort must be one of {', '.join(EFFORTS)}")
+            models[engine][task] = ModelChoice(**entry)
+    return models
 
 
 def _validate(jira: JiraConfig, repos: list[RepoConfig]) -> None:
@@ -212,4 +243,5 @@ def load_config(path: Path, env_file: Path | None = None) -> Config:
     extra = {k: raw[k] for k in scalar_keys if k in raw}
     if "work_dir" in raw:
         extra["work_dir"] = Path(raw["work_dir"]).expanduser()
-    return Config(jira=jira, repos=repos, secrets=secrets, **extra)
+    models = _models_from_toml(raw.get("models", {}))
+    return Config(jira=jira, repos=repos, secrets=secrets, models=models, **extra)

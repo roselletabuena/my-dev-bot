@@ -7,7 +7,7 @@ from pathlib import Path
 from . import guardrails, triage
 from .atomic_commit import plan_atomic_commits
 from .config import Config, RepoConfig
-from .engine.base import CodeEngine
+from .engine.base import CodeEngine, for_task
 from .github import GitHubClient
 from .jira import Issue, JiraClient
 from .notify import Notifier
@@ -20,6 +20,9 @@ from .state import State
 from .workflows import Plan, build_plan
 
 log = logging.getLogger("dev_bot")
+
+ESCALATE_AFTER_REPAIRS = 2  # repair rounds beyond this use the "repair_escalated" model
+_STAGE_TASK = {"spec": "specify"}  # an amendment's "spec" stage is the same kind of work as "specify"
 
 
 @dataclass
@@ -112,7 +115,7 @@ class Pipeline:
         self._claim(issue)
 
         readiness = triage.check_readiness(
-            self.engine, issue, self.cfg.engine_timeout_s, slot.context if slot else ""
+            for_task(self.engine, "triage"), issue, self.cfg.engine_timeout_s, slot.context if slot else ""
         )
         if not readiness.ready:
             return self._bounce(issue, "The bot needs more detail before it can implement this", readiness.questions)
@@ -123,7 +126,7 @@ class Pipeline:
             base = self.repos.head_sha(worktree)
             agents_md = self._read(worktree / "AGENTS.md")
             try:
-                route = route_ticket(issue, worktree, repo, self.cfg, self.engine)
+                route = route_ticket(issue, worktree, repo, self.cfg, for_task(self.engine, "routing"))
             except RoutingError as exc:
                 return self._bounce(issue, "The bot could not tell which workflow this ticket needs", exc.questions)
             log.info("%s: workflow %s (%s)", issue.key, route.workflow, route.reason)
@@ -150,7 +153,9 @@ class Pipeline:
         rules = plan.repo  # spec workflows may also write the spec folder, with a larger diff cap
         for stage in plan.stages:
             during = f" during the {stage.name} stage" if len(plan.stages) > 1 else ""
-            result = self.engine.run(worktree, stage.prompt, self.cfg.engine_timeout_s)
+            result = for_task(self.engine, _STAGE_TASK.get(stage.name, stage.name)).run(
+                worktree, stage.prompt, self.cfg.engine_timeout_s
+            )
             if not result.ok:
                 return self._fail(issue, f"The coding engine failed{during}: {result.error}", plan.workflow)
             if "SKILLS READ:" in stage.prompt:  # repo skills were offered: record what the engine says it used
@@ -182,7 +187,8 @@ class Pipeline:
                 return self._fail(issue, f"`{failed.command}` failed{suffix}:\n{failed.output_tail}", plan.workflow)
             repairs += 1
             log.info("%s: `%s` failed; repair round %d/%d", issue.key, failed.command, repairs, self.cfg.repair_rounds)
-            fix = self.engine.run(
+            task = "repair" if repairs <= ESCALATE_AFTER_REPAIRS else "repair_escalated"
+            fix = for_task(self.engine, task).run(
                 worktree, build_repair_prompt(issue, rules, failed.command, failed.output_tail), self.cfg.engine_timeout_s
             )
             if not fix.ok:
@@ -204,7 +210,7 @@ class Pipeline:
             return Outcome(issue.key, "dry_run_ok", detail, workflow=plan.workflow)
 
         diff = self.repos.diff_text(worktree, base)
-        groups = plan_atomic_commits(self.engine, issue, changes.files, diff, self.cfg.engine_timeout_s)
+        groups = plan_atomic_commits(for_task(self.engine, "commits"), issue, changes.files, diff, self.cfg.engine_timeout_s)
         if groups:
             self.repos.commit_atomic(worktree, [(g.message, g.files) for g in groups], base)
         else:
@@ -212,7 +218,7 @@ class Pipeline:
         self.repos.push(worktree, branch)
         template = self._read(worktree / ".github" / "pull_request_template.md")
         body = build_description(
-            self.engine,
+            for_task(self.engine, "pr_text"),
             issue,
             self.cfg.jira.base_url,
             template,

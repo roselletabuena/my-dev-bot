@@ -4,9 +4,10 @@ import json
 import logging
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
-from .base import EngineResult, parse_last_json, run_cli
+from .base import EngineResult, ModelChoice, ModelRouting, parse_last_json, run_cli
 
 log = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ def _is_transient_error(error: str | None) -> bool:
     return any(needle in lowered for needle in _TRANSIENT_ERRORS)
 
 
-class AntigravityEngine:
+class AntigravityEngine(ModelRouting):
     """Wraps `agy` in print mode.
 
     Verified on this machine (agy --help): `-p`, `--output-format json`, `--print-timeout`,
@@ -41,12 +42,14 @@ class AntigravityEngine:
         sandbox: bool = True,
         max_retries: int = 2,
         retry_delay_s: float = 5.0,
+        models: Mapping[str, ModelChoice] | None = None,
     ):
         self.executable = executable
         self.mode = mode
         self.sandbox = sandbox
         self.max_retries = max_retries
         self.retry_delay_s = retry_delay_s
+        self.set_models(models)
 
     def run(self, workdir: Path, prompt: str, timeout_s: int) -> EngineResult:
         cmd = [
@@ -61,6 +64,7 @@ class AntigravityEngine:
             "stream-json",
             "--disable-slash-commands",
             "--dangerously-skip-permissions",
+            *self.model_args(),
         ]
         if self.sandbox:
             cmd.append("--sandbox")
