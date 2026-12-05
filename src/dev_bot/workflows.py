@@ -125,7 +125,7 @@ def _bugfix_stage(
 
 def _own_folder_only(files: list[str], spec_root: str, own: str) -> str | None:
     stray = [f for f in files if f.startswith(f"{spec_root}/") and not f.startswith(f"{own}/")]
-    return f"Touches another spec folder: {stray[0]}" if stray else None
+    return f"Touches another spec folder: {stray[0]} (expected only {own}/)" if stray else None
 
 
 def _read(path: Path) -> str:
