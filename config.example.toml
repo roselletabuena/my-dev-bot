@@ -64,14 +64,12 @@ spec_max_diff_lines = 1500      # diff cap for feature/amend runs (spec docs + c
 env = { npm_config_cache = "{work_dir}/npm-cache" }   # extra env for setup/check commands; {work_dir} is the bot's work_dir
 
 # Repo skills the engine is told about (it reads the SKILL.md files that apply before writing code).
-# This repo has ~45 skills, mostly git, PR and product-management ones the bot must not follow, so
-# list the coding skills explicitly. A skill with a name not matched here is simply not offered.
-skills_include = [
-  "nextjs-react-typescript", "frontend-ui-engineering", "frontend-design", "accessibility",
-  "accessibility-colors", "tdd", "vercel-react-best-practices", "vercel-react-view-transitions",
-  "supabase", "supabase-postgres-best-practices", "constitution-check", "env-validator",
-]
-bugfix_skill = "spec-aware-bugfix"   # the repo's own bugfix method; named in the bugfix prompt even though it is not in skills_include
+# Everything is offered except the git and Jira skills: the bot does that work itself.
+# skills_max must cover the repo's ~48 skills; at the default of 30 the rest are dropped alphabetically.
+# To offer only some, set skills_include (name patterns) instead.
+skills_max = 100
+skills_exclude = ["atomic-commit", "branch-cleanup", "pr-creator", "jira-ticket", "speckit-taskstoissues", "graphify-auto-sync"]
+bugfix_skill = "spec-aware-bugfix"   # the repo's own bugfix method; named in the bugfix prompt
 
 # ---------------------------------------------------------------------------------------------------
 # Repo 2: a component library with no Spec Kit. Only bugfix and task make sense, so the bot never
