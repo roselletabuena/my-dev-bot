@@ -6,6 +6,9 @@
 
 engine = "antigravity"          # antigravity | claude
 engine_timeout_s = 900          # per engine call (triage and implementation)
+speckit_timeout_s = 7200        # one /speckit run is a whole lifecycle in a single engine call (2 hours)
+speckit_max_turns = 300         # claude engine only
+speckit_max_budget_usd = 25.0   # claude engine only; hard cost cap per /speckit run
 max_tickets_per_run = 3
 daily_cap = 10                  # max tickets the bot picks up per calendar day
 repair_rounds = 2               # failed checks are fed back to the engine this many times; 0 disables
@@ -46,6 +49,7 @@ needs_info = "To Do"            # bounced tickets go back to this status
 name = "roselletabuena/hirangtally-fullstack"
 default_branch = "main"
 jira_projects = ["VS"]
+workflows = ["speckit"]         # no orchestrator: every ticket runs the repo's /speckit command, which does its own triage
 setup_commands = ["npm ci", "npx prisma generate", "npm run agents:sync"]   # run BEFORE the engine; agents:sync mirrors .agents/skills into .claude/skills for Claude
 check_commands = [              # all must pass; exactly what app-ci.yml runs (lint, typecheck, unit tests)
   "npm run typecheck",
@@ -110,6 +114,7 @@ plan             = "gemini-4-neon-high"
 tasks            = "gemini-4-neon-medium"
 implement        = "gemini-4-neon-high"
 bugfix           = "gemini-4-neon-high"
+speckit          = "gemini-4-neon-high"
 repair           = "gemini-4-neon-high"
 repair_escalated = "gemini-4-neon-xhigh"
 triage           = "gemini-4-neon-medium"
@@ -125,6 +130,7 @@ plan             = { model = "claude-opus-5-5", effort = "high" }
 tasks            = { model = "claude-sonnet-5-5", effort = "medium" }
 implement        = { model = "claude-sonnet-5-5", effort = "high" }
 bugfix           = { model = "claude-sonnet-5-5", effort = "high" }
+speckit          = { model = "claude-opus-5-5", effort = "high" }
 repair           = { model = "claude-sonnet-5-5", effort = "high" }
 repair_escalated = { model = "claude-opus-5-5", effort = "high" }
 triage           = { model = "claude-sonnet-5-5", effort = "medium" }

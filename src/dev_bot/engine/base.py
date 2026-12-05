@@ -18,7 +18,8 @@ _SECRET_PREFIXES = ("JIRA_", "GITHUB_", "GH_", "SLACK_")
 
 # Every kind of engine call the bot makes. `[models.<engine>]` in the config picks a model for each.
 TASKS = (
-    "epic_review", "triage", "routing", "specify", "plan", "tasks", "implement", "bugfix", "repair", "repair_escalated", "commits", "pr_text",
+    "epic_review", "triage", "routing", "specify", "plan", "tasks", "implement", "bugfix", "speckit",
+    "repair", "repair_escalated", "commits", "pr_text",
 )
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _TASK_FALLBACK = {"repair_escalated": "repair"}
@@ -87,6 +88,18 @@ def for_task(engine: CodeEngine, task: str) -> CodeEngine:
     return select(task) if select else engine
 
 
+@dataclass(frozen=True)
+class Limits:
+    """Caps for one engine call that needs more room than the engine's defaults."""
+
+    max_turns: int
+    max_budget_usd: float
+
+
+def with_limits(engine: CodeEngine, limits: Limits | None) -> CodeEngine:
+    """`engine` capped at `limits`. Engines without such caps are returned unchanged."""
+    apply = getattr(engine, "with_limits", None)
+    return apply(limits) if limits and apply else engine
 
 
 def run_cli(

@@ -50,7 +50,7 @@ there means commits are made unsigned, same as before.
 ## Models
 `[models.<engine>]` in `config.toml` picks a model for each kind of engine call; only the table matching `engine` is used. `config.example.toml` has a full set for both engines: Gemini models for `antigravity`, Claude models for `claude`. Each entry is a model id, or `{ model = "...", effort = "..." }`.
 
-The tasks are `epic_review`, `triage`, `routing`, `specify`, `plan`, `tasks`, `implement`, `bugfix`, `repair`, `repair_escalated` (repair round 3 onwards), `commits` and `pr_text`. A task left out uses `default`. With no table, each CLI uses its own default model.
+The tasks are `epic_review`, `triage`, `routing`, `specify`, `plan`, `tasks`, `implement`, `bugfix`, `speckit`, `repair`, `repair_escalated` (repair round 3 onwards), `commits` and `pr_text`. A task left out uses `default`. With no table, each CLI uses its own default model.
 
 ## Repos
 A ticket goes to the repo whose `jira_projects` lists the ticket's Jira project, so **one Jira project maps to exactly one repo** (config load fails if two repos claim the same project). To add a repo, add a `[[repos]]` block; `jql = '{projects} AND ...'` expands to `project in ("VS", "DS", ...)` from all repos, so the query needs no edit. `config.example.toml` has a Spec Kit app and a spec-free component library side by side.
@@ -59,7 +59,7 @@ Per-repo settings beyond the basics (`setup_commands`, `check_commands`, `allowe
 
 | Setting | Effect |
 |---|---|
-| `workflows` | Which of `bugfix`/`feature`/`amend`/`task` the repo runs. A repo without Spec Kit sets `["bugfix", "task"]`: it is never sent down a spec path, its bugfix prompt drops the spec classes, and a `bot-feature`/`bot-amend` label bounces the ticket with an explanation. |
+| `workflows` | Which of `bugfix`/`feature`/`amend`/`task` the repo runs, or `["speckit"]` alone to skip routing (below). A repo without Spec Kit sets `["bugfix", "task"]`: it is never sent down a spec path, its bugfix prompt drops the spec classes, and a `bot-feature`/`bot-amend` label bounces the ticket with an explanation. |
 | `env` | Extra environment for setup and check commands; `{work_dir}` expands to the bot's `work_dir` (e.g. `npm_config_cache`). |
 | `transitions` | Override the Jira transition names for this repo's projects (`[repos.transitions]`). |
 | `skills_include`, `skills_exclude`, `skills_max`, `skills_dirs` | Which of the repo's own skills are offered to the engine (below). |
@@ -78,8 +78,21 @@ claim (label `bot-claimed` in Jira) -> readiness check (vague tickets get questi
 commands from config -> re-verify diff -> commit (repo hooks run) -> push -> draft PR -> comment + transition in Jira.
 Failures comment on the ticket, move it to the `needs_info` status, keep the claim label, and notify Slack if configured.
 
+## `/speckit` repos (no orchestrator)
+A repo with `workflows = ["speckit"]` is not routed: after the readiness check, every ticket (stories and bugs alike, including each story of an Epic) runs the repo's own `/speckit` command (`.agents/workflows/speckit.md`) in one engine call. The command's triage step picks the track; the bot tells it to leave worktrees, commits, the PR and Jira to the bot. Workflow labels such as `bot-bugfix` have no effect on these repos.
+
+The bot then checks the result against the track the engine reports:
+
+| Track | Required before a PR |
+|---|---|
+| 1 (full spec) | one spec folder with all 8 artifacts, this ticket's tasks ticked, code changed |
+| 2 (direct implementation) | only the usual guardrails and checks |
+| 3 (bugfix) | a changed test file |
+
+A reply with `BLOCKED:` or `CLASS: D` hands the ticket back with no code. The call uses the `speckit` model, `speckit_timeout_s` (default 7200), and for the `claude` engine `speckit_max_turns` (300) and `speckit_max_budget_usd` (25).
+
 ## Workflows (orchestrator)
-After the readiness check the bot routes each ticket (`orchestrator.py`), cheapest signal first:
+For other repos, after the readiness check the bot routes each ticket (`orchestrator.py`), cheapest signal first:
 1. a `bot-bugfix` / `bot-feature` / `bot-amend` label (configurable under `[jira.workflow_labels]`);
 2. Jira issue type `Bug` -> **bugfix**;
 3. the ticket quotes an existing `specs/NNN-slug` folder, or its key is the `**Jira Key**` of exactly one spec -> **amend**;

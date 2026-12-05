@@ -9,7 +9,8 @@ from pathlib import Path
 from .engine.base import EFFORTS, TASKS, ModelChoice
 
 ENGINES = ("antigravity", "claude")
-ALL_WORKFLOWS = ("bugfix", "feature", "amend", "task")
+ALL_WORKFLOWS = ("bugfix", "feature", "amend", "task")  # what the orchestrator routes between
+SPECKIT = "speckit"  # no routing: every ticket runs the repo's own `/speckit` command, which does its own triage
 _JIRA_PROJECT = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 PROJECTS_TOKEN = "{projects}"
 
@@ -33,6 +34,7 @@ class RepoConfig:
 
     # -- what makes one repo different from another ---------------------------------------------
     # Which workflows this repo runs. A repo without Spec Kit keeps only ["bugfix", "task"].
+    # ["speckit"] (on its own) skips the orchestrator and hands every ticket to the repo's `/speckit`.
     workflows: list[str] = field(default_factory=lambda: list(ALL_WORKFLOWS))
     # Extra environment for setup and check commands; "{work_dir}" expands to the bot's work_dir.
     env: dict[str, str] = field(default_factory=dict)
@@ -49,7 +51,7 @@ class RepoConfig:
     @property
     def spec_aware(self) -> bool:
         """Does this repo keep Spec Kit specs the bot can amend (and a bugfix may need to update)?"""
-        return "amend" in self.workflows or "feature" in self.workflows
+        return any(w in self.workflows for w in ("amend", "feature", SPECKIT))
 
     def allows(self, workflow: str) -> bool:
         return workflow in self.workflows
@@ -60,7 +62,7 @@ class RepoConfig:
 
     def for_workflow(self, workflow: str) -> RepoConfig:
         """This repo's rules as they apply to `workflow`: spec workflows may also write the spec folder."""
-        if workflow not in ("feature", "amend"):
+        if workflow not in ("feature", "amend", SPECKIT):
             return self
         spec_root = self.spec_dir.strip("/") + "/"
         allowed = self.allowed_paths + [spec_root] if self.allowed_paths else []
@@ -102,6 +104,10 @@ class Config:
     # `[models.<engine>]`: engine name -> task (or "default") -> model. See engine.base.TASKS.
     models: dict[str, dict[str, ModelChoice]] = field(default_factory=dict)
     engine_timeout_s: int = 900
+    # A `/speckit` run is a whole lifecycle in one engine call, so it gets its own, larger limits.
+    speckit_timeout_s: int = 7200
+    speckit_max_turns: int = 300  # claude engine only
+    speckit_max_budget_usd: float = 25.0  # claude engine only
     max_tickets_per_run: int = 3
     daily_cap: int = 10
     repair_rounds: int = 2  # how many times a failed check is fed back to the engine; 0 disables
@@ -194,9 +200,12 @@ def _validate(jira: JiraConfig, repos: list[RepoConfig]) -> None:
             raise ConfigError(f'{where}: name must be "owner/repo"')
         if not repo.workflows:
             raise ConfigError(f"{where}: workflows must not be empty")
-        bad = [w for w in repo.workflows if w not in ALL_WORKFLOWS]
+        known = (*ALL_WORKFLOWS, SPECKIT)
+        bad = [w for w in repo.workflows if w not in known]
         if bad:
-            raise ConfigError(f"{where}: unknown workflow(s) {', '.join(bad)}; choose from {', '.join(ALL_WORKFLOWS)}")
+            raise ConfigError(f"{where}: unknown workflow(s) {', '.join(bad)}; choose from {', '.join(known)}")
+        if SPECKIT in repo.workflows and len(repo.workflows) > 1:  # there is nothing left to route between
+            raise ConfigError(f'{where}: "{SPECKIT}" replaces routing, so it must be the only workflow')
         for project in repo.jira_projects:
             if not _JIRA_PROJECT.match(project):
                 raise ConfigError(f"{where}: {project!r} is not a Jira project key")
@@ -232,6 +241,9 @@ def load_config(path: Path, env_file: Path | None = None) -> Config:
     scalar_keys = (
         "engine",
         "engine_timeout_s",
+        "speckit_timeout_s",
+        "speckit_max_turns",
+        "speckit_max_budget_usd",
         "max_tickets_per_run",
         "daily_cap",
         "repair_rounds",

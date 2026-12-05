@@ -12,10 +12,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import Config, RepoConfig
+from .config import SPECKIT, Config, RepoConfig
+from .engine.base import Limits
 from .jira import Issue
-from .orchestrator import AMEND, BUGFIX, TASK, Route
-from .prompt import build_bugfix_prompt, build_stage_prompt, build_task_prompt
+from .orchestrator import AMEND, BUGFIX, SPECKIT_COMMAND, TASK, Route
+from .prompt import build_bugfix_prompt, build_speckit_prompt, build_stage_prompt, build_task_prompt
 from .skills import Guidance, gather_guidance
 from .specs import is_check_task, next_folder, short_name, unfinished_tasks
 
@@ -26,6 +27,13 @@ Halts = Callable[[str], "str | None"]  # engine reply -> reason to hand the tick
 
 _CLASS_D = re.compile(r"^\s*CLASS:\s*D\b", re.IGNORECASE | re.MULTILINE)
 _ESCALATE = re.compile(r"^\s*ESCALATE:\s*amend\b", re.IGNORECASE | re.MULTILINE)
+_BLOCKED = re.compile(r"^[\s*`]*BLOCKED:", re.IGNORECASE | re.MULTILINE)
+_TRACK = re.compile(r"^[\s*`]*TRACK:\s*([123])\b", re.IGNORECASE | re.MULTILINE)
+# What `/speckit` requires of every full-spec (Track 1) feature folder.
+_ARTIFACTS = (
+    "spec.md", "research.md", "data-model.md", "contracts", "checklists/requirements.md", "plan.md",
+    "quickstart.md", "tasks.md",
+)
 
 
 @dataclass
@@ -34,6 +42,8 @@ class Stage:
     prompt: str
     verify: Verify = lambda worktree, files, reply: None
     halts: Halts = lambda reply: None
+    timeout_s: int | None = None  # None = the configured engine_timeout_s
+    limits: Limits | None = None  # None = the engine's own caps
 
 
 @dataclass
@@ -52,6 +62,8 @@ def build_plan(
         "%s: offering %d repo skill(s) to the engine%s",
         issue.key, len(guide.skills), f": {', '.join(s.name for s in guide.skills)}" if guide.skills else "",
     )
+    if route.workflow == SPECKIT:
+        return Plan(SPECKIT, rules, [_speckit_stage(issue, rules, worktree, cfg, agents_md, guide)])
     if route.workflow == TASK:
         return Plan(TASK, rules, [Stage("implement", build_task_prompt(issue, rules, agents_md, guide))])
     if route.workflow == BUGFIX:
@@ -120,6 +132,58 @@ def _bugfix_stage(
         return None
 
     return Stage("bugfix", build_bugfix_prompt(issue, repo, agents_md, spec_hint, guide), verify, halts)
+
+
+def _speckit_stage(
+    issue: Issue, repo: RepoConfig, worktree: Path, cfg: Config, agents_md: str, guide: Guidance
+) -> Stage:
+    """The repo's whole `/speckit` command as one engine call. It picks the track; the bot checks the result."""
+    spec_root = repo.spec_dir.strip("/")
+    base = worktree / spec_root
+    existing = {p.name for p in base.iterdir() if p.is_dir()} if base.is_dir() else set()
+    new_folder = next_folder(worktree, repo.spec_dir, short_name(issue.summary))
+    tag = f"[{issue.key}]"
+    prompt = build_speckit_prompt(
+        issue, repo, SPECKIT_COMMAND, new_folder, f"{cfg.jira.base_url}/browse/{issue.key}", agents_md, guide
+    )
+
+    def halts(reply: str) -> str | None:
+        return reply.strip() if _BLOCKED.search(reply) or _CLASS_D.search(reply) else None
+
+    def full_spec(w: Path, files: list[str]) -> str | None:
+        touched = sorted({f.split("/")[1] for f in files if f.startswith(f"{spec_root}/") and f.count("/") >= 2})
+        if len(touched) != 1:
+            return f"Track 1 must write exactly one spec folder; it wrote {', '.join(touched) or 'none'}"
+        folder = touched[0]
+        if folder not in existing and folder != new_folder:
+            return f"A new spec must go in {spec_root}/{new_folder}/, not {spec_root}/{folder}/"
+        d = w / spec_root / folder
+        missing = [a for a in _ARTIFACTS if not (d / a).exists()]
+        if missing:
+            return f"{spec_root}/{folder}/ is missing: {', '.join(missing)}"
+        text = _read(d / "tasks.md")
+        scope = tag if folder in existing else ""  # an old spec may carry open tasks that are not this ticket's
+        if scope and tag not in text:
+            return f"tasks.md has no task tagged {tag}"
+        left = [t for t in unfinished_tasks(text, scope) if not is_check_task(t)]
+        if left:
+            return f"{len(left)} task(s) left unfinished, first: {left[0]}"
+        if all(f.startswith(f"{spec_root}/") for f in files):
+            return "only spec files changed; no code was written"
+        return None
+
+    def verify(w: Path, files: list[str], reply: str) -> str | None:
+        tracks = _TRACK.findall(reply)
+        if not tracks:
+            return "The reply has no `TRACK: 1`, `TRACK: 2` or `TRACK: 3` line."
+        if tracks[-1] == "1":
+            return full_spec(w, files)
+        if tracks[-1] == "3" and not any("test" in f.lower() for f in files):
+            return "No regression test was added or changed."
+        return None
+
+    limits = Limits(cfg.speckit_max_turns, cfg.speckit_max_budget_usd)
+    return Stage("speckit", prompt, verify, halts, cfg.speckit_timeout_s, limits)
 
 
 def _own_folder_only(files: list[str], spec_root: str, own: str) -> str | None:

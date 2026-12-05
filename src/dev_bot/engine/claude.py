@@ -5,7 +5,7 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
-from .base import EngineResult, ModelChoice, ModelRouting, parse_last_json, run_cli
+from .base import EngineResult, Limits, ModelChoice, ModelRouting, parse_last_json, run_cli
 
 _COMMAND_TOOLS = "Bash,PowerShell"
 # Publishing is the bot's job. These stop an agent doing it by habit; they are not a security boundary.
@@ -37,6 +37,10 @@ class ClaudeEngine(ModelRouting):
         self.max_budget_usd = max_budget_usd  # hard per-call cost cap
         self.set_models(models)
 
+    def with_limits(self, limits: Limits) -> ClaudeEngine:
+        engine = copy.copy(self)
+        engine.max_turns, engine.max_budget_usd = limits.max_turns, limits.max_budget_usd
+        return engine
 
     def run(self, workdir: Path, prompt: str, timeout_s: int) -> EngineResult:
         cmd = [

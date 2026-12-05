@@ -7,7 +7,7 @@ from pathlib import Path
 from . import guardrails, triage
 from .atomic_commit import plan_atomic_commits
 from .config import Config, RepoConfig
-from .engine.base import CodeEngine, for_task
+from .engine.base import CodeEngine, for_task, with_limits
 from .github import GitHubClient
 from .jira import Issue, JiraClient
 from .notify import Notifier
@@ -31,7 +31,7 @@ class Outcome:
     status: str  # pr_opened | dry_run_ok | needs_info | failed | skipped
     detail: str = ""
     pr_url: str | None = None
-    workflow: str = ""  # bugfix | feature | amend | task, once the ticket has been routed
+    workflow: str = ""  # bugfix | feature | amend | task | speckit, once the ticket has been routed
 
 
 @dataclass
@@ -153,9 +153,8 @@ class Pipeline:
         rules = plan.repo  # spec workflows may also write the spec folder, with a larger diff cap
         for stage in plan.stages:
             during = f" during the {stage.name} stage" if len(plan.stages) > 1 else ""
-            result = for_task(self.engine, _STAGE_TASK.get(stage.name, stage.name)).run(
-                worktree, stage.prompt, self.cfg.engine_timeout_s
-            )
+            engine = with_limits(for_task(self.engine, _STAGE_TASK.get(stage.name, stage.name)), stage.limits)
+            result = engine.run(worktree, stage.prompt, stage.timeout_s or self.cfg.engine_timeout_s)
             if not result.ok:
                 return self._fail(issue, f"The coding engine failed{during}: {result.error}", plan.workflow)
             if "SKILLS READ:" in stage.prompt:  # repo skills were offered: record what the engine says it used

@@ -1,4 +1,6 @@
-"""Decides which workflow a ticket gets: bugfix, a new Spec Kit feature, an amendment to an existing one, or a small task."""
+"""Decides which workflow a ticket gets: bugfix, a new Spec Kit feature, an amendment to an existing one, or a small task.
+
+A repo configured with `workflows = ["speckit"]` is not routed at all: its `/speckit` command triages."""
 
 from __future__ import annotations
 
@@ -7,7 +9,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import Config, RepoConfig
+from .config import SPECKIT, Config, RepoConfig
 from .engine.base import CodeEngine
 from .jira import Issue
 from .prompt import build_routing_prompt
@@ -17,6 +19,7 @@ from .triage import extract_json
 log = logging.getLogger("dev_bot")
 
 BUGFIX, FEATURE, AMEND, TASK = "bugfix", "feature", "amend", "task"
+SPECKIT_COMMAND = ".agents/workflows/speckit.md"  # the source of the repo's `/speckit` command
 WORKFLOWS = (BUGFIX, FEATURE, AMEND, TASK)
 ROUTING_ORDER = (BUGFIX, AMEND, FEATURE, TASK)  # the order the classifier is offered them in
 
@@ -43,6 +46,12 @@ def route_ticket(issue: Issue, worktree: Path, repo: RepoConfig, cfg: Config, en
     Only the workflows `repo.workflows` allows can be chosen, so a repo without Spec Kit is never
     sent down the feature/amend path.
     """
+    if repo.allows(SPECKIT):  # no labels, issue type or classifier: every ticket goes to the same command
+        if not (worktree / SPECKIT_COMMAND).is_file():
+            raise RoutingError(
+                [f"{repo.name} is set to run `/speckit`, but `{SPECKIT_COMMAND}` is not on {repo.default_branch}. Restore it or change the repo's workflows."]
+            )
+        return Route(SPECKIT, f"{repo.name} sends every ticket to /speckit")
     allowed = [wf for wf in ROUTING_ORDER if repo.allows(wf)]
     specs = list_specs(worktree, repo.spec_dir) if repo.spec_aware else []
     text = f"{issue.summary}\n{issue.description}"

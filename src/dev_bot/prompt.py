@@ -85,6 +85,29 @@ def build_bugfix_prompt(
     )
 
 
+def build_speckit_prompt(
+    issue: Issue,
+    repo: RepoConfig,
+    command_path: str,
+    new_spec_folder: str,
+    jira_url: str,
+    agents_md: str = "",
+    guide: Guidance | None = None,
+) -> str:
+    """The whole `/speckit` command for one ticket, with what a headless run under the bot changes about it."""
+    return render(
+        "speckit.md",
+        issue=issue,
+        repo=repo,
+        command_path=command_path,
+        spec_root=repo.spec_dir.strip("/"),
+        new_spec_path=f"{repo.spec_dir.strip('/')}/{new_spec_folder}",
+        jira_url=jira_url,
+        agents_md=agents_md,
+        guide=guide or Guidance(),
+    )
+
+
 def build_stage_prompt(
     stage: str,
     issue: Issue,
