@@ -16,9 +16,8 @@ from .config import Config, RepoConfig
 from .jira import Issue
 from .orchestrator import AMEND, BUGFIX, TASK, Route
 from .prompt import build_bugfix_prompt, build_stage_prompt, build_task_prompt
-from .repo import slugify
 from .skills import Guidance, gather_guidance
-from .specs import is_check_task, next_folder, unfinished_tasks
+from .specs import is_check_task, next_folder, short_name, unfinished_tasks
 
 log = logging.getLogger("dev_bot")
 
@@ -65,7 +64,7 @@ def build_plan(
         assert route.spec is not None  # route_ticket guarantees it
         folder, kind = route.spec.folder, "amend"
     else:
-        folder, kind = next_folder(worktree, repo.spec_dir, slugify(issue.summary)), "feature"
+        folder, kind = next_folder(worktree, repo.spec_dir, short_name(issue.summary)), "feature"
     d = f"{spec_root}/{folder}"
     tag = f"[{issue.key}]" if kind == "amend" else ""
     jira_url = f"{cfg.jira.base_url}/browse/{issue.key}"

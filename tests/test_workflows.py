@@ -9,7 +9,7 @@ from conftest import SEED_SPEC, FakeEngine, git, make_issue
 from dev_bot import orchestrator
 from dev_bot.config import RepoConfig
 from dev_bot.engine.base import EngineResult
-from dev_bot.specs import is_check_task, list_specs, next_folder, unfinished_tasks
+from dev_bot.specs import is_check_task, list_specs, next_folder, short_name, unfinished_tasks
 
 BRANCH = "bot/ELE-1-fix-greeting"
 
@@ -34,6 +34,27 @@ def test_list_specs_reads_title_and_first_jira_key(specs_root):
         ("001-greeting", "Greeting", "ELE-9"),
         ("002-farewell", "Farewell", "ELE-10"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("summary", "expected"),
+    [
+        ("BE 2.1: Vote history API", "vote-history-api"),
+        ("FE-1.6 - Edit organization name", "edit-organization-name"),
+        ("[BE] Vote history API", "vote-history-api"),
+        ("[FE 1.3] Account menu", "account-menu"),
+        ("[BE] 1.4 — Return to login", "return-to-login"),
+        ("Be able to log in", "be-able-to-log-in"),
+        ("Feature flags", "feature-flags"),
+        ("BE 1.1: Organizer-only guards for dashboard routes", "organizer-only-guards-for-dashboard"),
+        ("FE 1.6: Edit organization name after organizer setup", "edit-organization-name-after-organizer"),
+        ("Show the vote history on the account page for voters", "show-the-vote-history-on-the-account"),
+        ("x" * 50, "x" * 40),
+        ("BE 2.1", "change"),
+    ],
+)
+def test_short_name(summary, expected):
+    assert short_name(summary) == expected
 
 
 def test_next_folder_is_one_past_the_highest_number(specs_root):

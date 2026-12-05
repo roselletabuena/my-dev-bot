@@ -83,7 +83,7 @@ After the readiness check the bot routes each ticket (`orchestrator.py`), cheape
 | Workflow | What runs |
 |---|---|
 | `bugfix` | one engine call following the repo's bugfix skill if it has one (spec-aware repos: class A-D; others: A or D); needs a changed test file; class D, or a class B/C whose spec change is wide (the agent ends with `ESCALATE: amend`), hands the ticket back with no code |
-| `feature` | `specify` -> `plan` -> `tasks` -> `implement` into a new `specs/<next number>-<slug>/`; each stage's artifact is verified before the next |
+| `feature` | `specify` -> `plan` -> `tasks` -> `implement` into a new `specs/<next number>-<short-name>/` (the summary without its `BE x.y` / `FE x.y` story tag, cut at a whole word within 40 characters); each stage's artifact is verified before the next |
 | `amend` | `spec` -> `plan` -> `tasks` -> `implement` on the existing spec folder; new tasks are tagged `[KEY]` and only those are implemented |
 | `task` | the original single-shot minimal change |
 
