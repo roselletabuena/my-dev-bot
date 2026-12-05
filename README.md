@@ -65,7 +65,7 @@ Per-repo settings beyond the basics (`setup_commands`, `check_commands`, `allowe
 ### Repo skills
 Repos keep agent skills in `.agents/skills/<name>/SKILL.md` (mirrored to `.claude/skills`). Before the engine writes code the bot lists the relevant ones in the prompt (name, one-line description, path) and tells the engine to read the ones that apply and follow them. That works for any engine that can read files, whether or not it discovers skills itself. Skills are read from the worktree, which is cut from `origin/<default branch>`, so only merged content is used.
 
-The engine runs headless and cannot run commands, and the bot owns git, installs and checks. The prompt tells it to skip any skill step that commits, pushes, opens a PR, installs packages or runs commands. Use `skills_exclude` for skills that are mostly that (`pr-creator`, `git-atomic-commit`, ...), or `skills_include` for a repo with dozens of skills; `bugfix_skill` and the Spec Kit stage skills are found even if filtered out of the list. A dry run (`dev-bot --dry-run -v ticket KEY`) logs which skills were offered.
+The engine runs headless and can run commands to check its work, but the bot owns git, installs and the checks that gate the PR. The prompt tells it to skip any skill step that commits, pushes, opens a PR or installs packages. Use `skills_exclude` for skills that are mostly that (`pr-creator`, `git-atomic-commit`, ...), or `skills_include` for a repo with dozens of skills; `bugfix_skill` and the Spec Kit stage skills are found even if filtered out of the list. A dry run (`dev-bot --dry-run -v ticket KEY`) logs which skills were offered.
 
 ## How a ticket flows
 claim (label `bot-claimed` in Jira) -> readiness check (vague tickets get questions, no code) -> worktree off
@@ -89,7 +89,7 @@ After the readiness check the bot routes each ticket (`orchestrator.py`), cheape
 
 An amend with no resolvable spec is handed back to the ticket with a question instead of guessing. A bugfix that escalates is handed back too: the comment explains why and asks for the `bot-amend` label plus the spec folder, so a human decides before a wide spec change is made.
 
-Tasks that only run tests, lint or typecheck (for example "Run quality gates (`npm run lint`)") never block the `implement` stage. The engine runs headless and cannot execute commands; the bot runs `check_commands` itself afterwards, and the prompts tell the agent not to write such tasks. When a stage is incomplete the engine's reply is logged as a warning.
+Tasks that only run tests, lint or typecheck (for example "Run quality gates (`npm run lint`)") never block the `implement` stage. The bot runs `check_commands` itself afterwards, and the prompts tell the agent not to write such tasks. When a stage is incomplete the engine's reply is logged as a warning.
 Feature/amend runs may also write `spec_dir` and use `spec_max_diff_lines`; they then share the normal setup, checks, repair rounds, commit and draft PR.
 
 ## Editing prompts
@@ -97,4 +97,6 @@ Every engine prompt is a Jinja template in `src/dev_bot/prompts/` (`task.md`, `b
 
 ## Engines
 - `antigravity`: `agy --mode accept-edits --sandbox --output-format json -p ...` (verified headless; needs AI credits).
-- `claude`: `claude -p ... --permission-mode acceptEdits` (written from docs, **untested**, CLI not installed here).
+- `claude`: `claude -p ... --permission-mode acceptEdits`, plus `--allowedTools Bash,PowerShell` in a ticket worktree, with `git push` and `gh` denied.
+
+**Commands are not confined to the worktree.** The engine reads ticket text, which anyone who can edit the ticket controls, and its commands run as your user. The bot's tokens are removed from its environment, but files such as `.env` and your stored git/`gh` logins remain reachable, and the diff guardrails do not see anything done outside the worktree. Run the bot under a dedicated account or in a VM if ticket authors are not fully trusted.

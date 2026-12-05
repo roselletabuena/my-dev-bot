@@ -18,7 +18,7 @@ Rules:
 - Make the smallest change that satisfies the ticket; add or update a unit test where sensible.
 {{ rules(repo) }}
 {% if repo.check_commands %}
-- After you finish, the bot runs these checks and your change must pass them all (you cannot run them yourself, so write lint-clean, type-safe, formatted code):
+- After you finish, the bot runs these checks and your change must pass them all, so run them yourself first and fix what they report:
 {% for command in repo.check_commands %}
   {{ command }}
 {% endfor %}

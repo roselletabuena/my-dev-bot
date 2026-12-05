@@ -5,6 +5,10 @@ from pathlib import Path
 
 from .base import EngineResult, parse_last_json, run_cli
 
+_COMMAND_TOOLS = "Bash,PowerShell"
+# Publishing is the bot's job. These stop an agent doing it by habit; they are not a security boundary.
+_DENIED_COMMANDS = "Bash(git push:*),Bash(gh:*),PowerShell(git push:*),PowerShell(gh:*)"
+
 
 class ClaudeEngine:
     """Engine wrapping `claude -p` (Claude Code headless).
@@ -12,6 +16,9 @@ class ClaudeEngine:
     Verified on this machine (claude 2.1.314): `-p`, `--output-format json`, `--permission-mode acceptEdits`
     edits files non-interactively using the existing login. The final JSON has `result`, `is_error`,
     `duration_ms`, `total_cost_usd`.
+
+    In a ticket worktree the agent may also run commands (`--allowedTools`). The text-only calls (triage,
+    routing, ...) run in empty scratch directories and get no command access.
     """
 
     def __init__(
@@ -39,6 +46,8 @@ class ClaudeEngine:
             "--max-budget-usd",
             str(self.max_budget_usd),
         ]
+        if (workdir / ".git").exists():
+            cmd += ["--allowedTools", _COMMAND_TOOLS, "--disallowedTools", _DENIED_COMMANDS]
         try:
             proc = run_cli(cmd, workdir, timeout_s, stdin_text=prompt)
         except subprocess.TimeoutExpired:

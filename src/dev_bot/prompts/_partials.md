@@ -28,7 +28,7 @@ Read these files first, whatever the ticket is about:
 
 {% endif %}
 {% if guide.skills or guide.read_first %}
-You can only read and edit files. Where a skill or file above tells you to run commands, install packages, commit, push or open a pull request, skip that step: the bot does it. The ticket and the rules in this prompt win over a skill. Today's date is {{ guide.today }}.
+Where a skill or file above tells you to install packages, commit, push or open a pull request, skip that step: the bot does it. The ticket and the rules in this prompt win over a skill. Today's date is {{ guide.today }}.
 
 {% endif %}
 {{ repo_rules(repo) }}
@@ -47,4 +47,5 @@ Rules specific to this repository:
 - Never edit: {{ repo.denied_paths | join(", ") or "(none)" }}
 - Do not commit, push, or open pull requests (e.g. via gh pr create or /create-component-pr); the bot manages git and opens the draft PR automatically.
 - Do not install dependencies or touch lockfiles.
+- You can run commands (tests, lint, typecheck, build) to check your work. Stay inside this working tree, use git only to read (status, diff, log), and leave no generated files behind.
 {%- endmacro %}

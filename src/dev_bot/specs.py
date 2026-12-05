@@ -70,8 +70,8 @@ def unfinished_tasks(tasks_md: str, tag: str = "") -> list[str]:
 def is_check_task(line: str) -> bool:
     """A task that only runs the repo's checks ("Run quality gates (`npm run lint`, ...)").
 
-    The engine runs headless and cannot execute them, and the pipeline runs `check_commands` itself after
-    the stage, so such a task never blocks the implement stage.
+    The pipeline runs `check_commands` itself after the stage and does not take the engine's word for them,
+    so such a task never blocks the implement stage.
     """
     text = _TASK_PREFIX.sub("", line, count=1)
     return text[:4].lower() == "run " and bool(_CHECK_COMMAND.search(text))

@@ -30,7 +30,7 @@ class AntigravityEngine:
 
     Verified on this machine (agy --help): `-p`, `--output-format json`, `--print-timeout`,
     `--mode accept-edits`, `--sandbox`. Flags must precede `-p`. `--dangerously-skip-permissions`
-    is deliberately NOT used. accept-edits is enough because the bot runs setup/checks itself.
+    lets the agent run commands without a prompt; `--sandbox` restricts its terminal.
     Failure shape seen: exit 3 and {"status": "ERROR", "error": "..."} (e.g. credits exhausted).
     """
 

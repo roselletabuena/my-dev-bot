@@ -14,7 +14,7 @@
 
 {% endif %}
 Rules:
-- You can only read and edit files: you cannot run commands, scripts, git or tests. Create files directly from the templates in `.specify/templates/` instead of running `.specify/scripts`.
+- Create files directly from the templates in `.specify/templates/` instead of running `.specify/scripts`: they choose their own branch and folder.
 - Nobody can answer questions. Where Spec Kit would ask for clarification, choose the most reasonable default and record it in the document under Assumptions.
 - Do not create branches or worktrees, commit, push, or post to Jira or GitHub: the bot does that.
 - Follow .specify/memory/constitution.md. Where a skill file mentioned above conflicts with these rules, these rules win.

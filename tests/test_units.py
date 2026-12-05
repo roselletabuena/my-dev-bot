@@ -420,3 +420,23 @@ def test_antigravity_engine_does_not_retry_non_transient_errors(tmp_path, monkey
     assert attempts == 1
     assert res.ok is False
     assert res.error == "credits exhausted"
+
+
+@pytest.mark.parametrize("in_worktree", [True, False])
+def test_claude_engine_allows_commands_only_in_a_ticket_worktree(tmp_path, monkeypatch, in_worktree):
+    import subprocess
+    from dev_bot.engine import claude as claude_mod
+
+    seen: list[str] = []
+
+    def fake_run_cli(cmd, workdir, timeout_s, stdin_text=None):
+        seen.extend(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"result": "ok"}', stderr="")
+
+    monkeypatch.setattr(claude_mod, "run_cli", fake_run_cli)
+    if in_worktree:
+        (tmp_path / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+
+    assert claude_mod.ClaudeEngine().run(tmp_path, "hi", 60).ok
+    assert ("--allowedTools" in seen) is in_worktree
+    assert ("--disallowedTools" in seen) is in_worktree
