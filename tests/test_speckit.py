@@ -47,7 +47,8 @@ def test_every_ticket_runs_the_speckit_command_without_routing(speckit, build, i
     assert (outcome.status, outcome.workflow) == ("pr_opened", "speckit"), outcome.detail
     assert not any(p.startswith(("ROUTING", "BUGFIX")) for p in engine.prompts)
     prompt = next(p for p in engine.prompts if p.startswith("SPECKIT COMMAND"))
-    assert "`.agents/workflows/speckit.md`" in prompt and f"`{NEW}/`" in prompt
+    assert "`.agents/workflows/speckit.md`" in prompt
+    assert NEW not in prompt and "do not choose the name yourself" in prompt  # /speckit names the folder
 
 
 def test_a_repo_without_the_command_hands_the_ticket_back(repo_cfg, build):
@@ -64,7 +65,7 @@ def test_a_repo_without_the_command_hands_the_ticket_back(repo_cfg, build):
         (CODE, "TRACK: 1", "wrote none"),
         ({f"{NEW}/spec.md": "x\n", **CODE}, "TRACK: 1", "is missing: research.md"),
         (full_spec(tasks="- [ ] T001 [ELE-1] greet\n"), "TRACK: 1", "left unfinished"),
-        (full_spec("specs/009-other"), "TRACK: 1", "must go in"),
+        ({**full_spec(), **full_spec("specs/009-other")}, "TRACK: 1", "exactly one spec folder"),
         (full_spec(OLD, "- [ ] T001 old\n"), "TRACK: 1", "no task tagged [ELE-1]"),
         (CODE, "TRACK: 3\nCLASS: A", "regression test"),
     ],
@@ -81,6 +82,7 @@ def test_an_incomplete_run_opens_no_pr(speckit, build, files, reply, problem):
         (CODE, "TRACK: 2"),
         ({**CODE, "tests/app.test.txt": "t\n"}, "TRACK: 3\nCLASS: A"),
         (full_spec(OLD, "- [ ] T001 old\n- [x] T002 [ELE-1] new\n"), "TRACK: 1"),
+        (full_spec("specs/009-name-speckit-picked"), "TRACK: 1"),  # any name its specify step gives a new folder
     ],
 )
 def test_each_track_can_open_a_pr(speckit, build, files, reply):

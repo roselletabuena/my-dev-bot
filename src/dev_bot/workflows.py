@@ -141,10 +141,10 @@ def _speckit_stage(
     spec_root = repo.spec_dir.strip("/")
     base = worktree / spec_root
     existing = {p.name for p in base.iterdir() if p.is_dir()} if base.is_dir() else set()
-    new_folder = next_folder(worktree, repo.spec_dir, short_name(issue.summary))
     tag = f"[{issue.key}]"
+    # A new spec folder is named by the command's own specify step, not by the bot.
     prompt = build_speckit_prompt(
-        issue, repo, SPECKIT_COMMAND, new_folder, f"{cfg.jira.base_url}/browse/{issue.key}", agents_md, guide
+        issue, repo, SPECKIT_COMMAND, f"{cfg.jira.base_url}/browse/{issue.key}", agents_md, guide
     )
 
     def halts(reply: str) -> str | None:
@@ -155,8 +155,6 @@ def _speckit_stage(
         if len(touched) != 1:
             return f"Track 1 must write exactly one spec folder; it wrote {', '.join(touched) or 'none'}"
         folder = touched[0]
-        if folder not in existing and folder != new_folder:
-            return f"A new spec must go in {spec_root}/{new_folder}/, not {spec_root}/{folder}/"
         d = w / spec_root / folder
         missing = [a for a in _ARTIFACTS if not (d / a).exists()]
         if missing:
