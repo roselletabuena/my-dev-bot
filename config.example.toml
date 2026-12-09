@@ -56,8 +56,8 @@ check_commands = [              # all must pass; exactly what app-ci.yml runs (l
   "npm run lint",
   "npm run test:unit",
 ]
-allowed_paths = ["src/", "tests/", "public/", "prisma/schema.prisma", "docs/api-contracts.json"]
-denied_paths = [".github/", "infra/", "prisma/migrations/", ".agents/", ".claude/", ".env*", "package-lock.json"]
+allowed_paths = ["src/", "tests/", "public/", "package.json", "package-lock.json", "prisma/schema.prisma", "docs/api-contracts.json"]
+denied_paths = [".github/", "infra/", "prisma/migrations/", ".agents/", ".claude/", ".env*"]
 max_diff_lines = 300
 spec_dir = "specs"              # Spec Kit folders; feature/amend runs may write here in addition to allowed_paths
 spec_max_diff_lines = 1500      # diff cap for feature/amend runs (spec docs + code)
@@ -84,8 +84,8 @@ transitions = { in_review = "For Review" }
 workflows = ["bugfix", "task"]
 setup_commands = ["npm ci", "npx playwright install chromium"]   # `npm run test` runs Vitest in a real Chromium
 check_commands = ["npm run lint", "npm run build", "npm run test"]
-allowed_paths = ["src/", "public/", ".storybook/", "docs/figma-component-status.md"]   # the create-component skill updates the status tracker
-denied_paths = [".agents/", ".claude/", ".github/", ".env*", "package.json", "package-lock.json"]
+allowed_paths = ["src/", "public/", ".storybook/", "package.json", "package-lock.json", "docs/figma-component-status.md"]   # the create-component skill updates the status tracker
+denied_paths = [".agents/", ".claude/", ".github/", ".env*"]
 max_diff_lines = 600            # a component is 5 files plus stories and tests
 env = { npm_config_cache = "{work_dir}/npm-cache" }
 

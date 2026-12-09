@@ -455,3 +455,20 @@ def test_claude_engine_allows_commands_only_in_a_ticket_worktree(tmp_path, monke
     assert claude_mod.ClaudeEngine().run(tmp_path, "hi", 60).ok
     assert ("--allowedTools" in seen) is in_worktree
     assert ("--disallowedTools" in seen) is in_worktree
+
+
+def test_lockfile_lines_do_not_count_towards_the_diff_cap(tmp_path):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init")
+    git("commit", "--allow-empty", "-m", "base")
+    manager = RepoManager(tmp_path)
+    base = manager.head_sha(tmp_path)
+    (tmp_path / "package.json").write_text("{}\n")
+    (tmp_path / "package-lock.json").write_text("x\n" * 500)
+    changes = manager.collect_changes(tmp_path, base)
+    assert changes.lines == 1
+    assert "package-lock.json" in changes.files  # still subject to the path rules
