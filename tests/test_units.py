@@ -236,6 +236,21 @@ def test_run_lock_breaks_stale_lock(tmp_path):
         assert path.exists()
 
 
+def test_run_lock_of_a_long_run_does_not_go_stale(tmp_path):
+    import os
+    path = tmp_path / ".run.lock"
+    with RunLock(path, stale_after_s=60, refresh_s=0.01):
+        old = time.time() - 10_000  # as if the run had been going for hours
+        os.utime(path, (old, old))
+        deadline = time.time() + 5
+        while time.time() - path.stat().st_mtime > 60 and time.time() < deadline:
+            time.sleep(0.01)
+        with pytest.raises(LockHeld):
+            with RunLock(path, stale_after_s=60):
+                pass
+    assert not path.exists()
+
+
 def test_jira_search_transition_and_comment(requests_mock):
     base = "https://x.atlassian.net/rest/api/3"
     requests_mock.post(f"{base}/search/jql", json={"issues": [{
