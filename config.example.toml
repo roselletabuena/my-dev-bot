@@ -72,6 +72,12 @@ skills_max = 100
 skills_exclude = ["atomic-commit", "branch-cleanup", "pr-creator", "jira-ticket", "speckit-taskstoissues", "graphify-auto-sync"]
 bugfix_skill = "spec-aware-bugfix"   # the repo's own bugfix method; named in the bugfix prompt
 
+# After `dev-bot epic`: merge its PRs onto test/<key>-stack in your own clone, set it up and start the app.
+# The migration runs against the database your clone's .env files point to, so use a development one.
+# local_checkout = "C:/path/to/your/clone"
+# local_setup_commands = ["npm install --no-audit --no-fund", "npx prisma generate", "npx prisma migrate deploy"]
+# local_run_command = "npm run dev"
+
 # ---------------------------------------------------------------------------------------------------
 # Repo 2: a component library with no Spec Kit. Only bugfix and task make sense, so the bot never
 # starts a spec workflow here. Its Jira project (AD) has a "For Review" status where VS has "In Review",

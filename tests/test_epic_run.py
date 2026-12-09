@@ -352,5 +352,5 @@ def test_the_epic_command_runs_the_epic_unless_asked_only_to_plan(monkeypatch):
     assert cli.main(["epic", "ELE-100", "--plan"]) == 0
 
     (_, run_args, run_kw), (_, plan_args, plan_kw) = calls
-    assert run_args[1:3] == ("ELE-100", True) and run_kw == {"use_engine": False, "replan": True}
+    assert run_args[1:3] == ("ELE-100", True) and run_kw == {"use_engine": False, "replan": True, "local": True}
     assert plan_args[1] == "ELE-100" and plan_kw == {"use_engine": True}

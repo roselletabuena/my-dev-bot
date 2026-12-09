@@ -25,6 +25,7 @@ dev-bot epic VS-208 --plan --no-engine   # same, deterministic checks only (no e
 dev-bot --dry-run epic VS-208       # build every story without Jira writes / push / PR
 dev-bot epic VS-208                 # for real: one draft PR per story, stacked
 dev-bot epic VS-208 --replan        # same, but review the Epic again instead of reusing the saved review
+dev-bot local VS-208                # only the local test step below, for an Epic that is already built
 ```
 `epic --plan` never writes to Jira or git. It reads the Epic's child issues and orders them into the stack they will be implemented in. "Is blocked by" links come first. Stories that name the same files under *Target Files* are kept in a fixed order, and otherwise backend goes before frontend. It also parses each story's Gherkin scenarios and Definition of Done (`story.py`). Without `--no-engine`, one engine call reviews the whole Epic: is it ready, which names and shapes the stories must share, and where they contradict each other. It exits 1 when the Epic cannot start (a link cycle, no repo for the project, or a not-ready review).
 
@@ -37,7 +38,12 @@ dev-bot epic VS-208 --replan        # same, but review the Epic again instead of
 - **Limits.** The daily cap applies (`daily_cap`); stories left over are marked `deferred` for the next run. `max_tickets_per_run` does not apply. The kill switch and the run lock work as for `run`.
 - **Dry run.** Nothing is pushed, so the stories cannot be stacked on each other; each is built on the last real PR's branch (or the default branch) to show whether the engine can do it. The saved review is not written.
 
-It exits 1 when the Epic cannot start or a story failed.
+It exits 1 when the Epic cannot start, a story failed, or the local test step failed.
+
+**Local test step.** For a repo that sets `local_checkout` (your own clone), `dev-bot epic KEY` ends by creating `test/<key>-stack` there from the default branch, merging every open PR of the Epic into it, running `local_setup_commands` (install, migrate) and starting `local_run_command`. On Windows the app opens in its own window; elsewhere its output goes to `{work_dir}/local-app.log`. `--no-local` skips the step, and a dry run never does it.
+- It stops without changing anything if the clone has uncommitted changes, or if the test branch has commits that are in no open PR (a fix you made while testing).
+- The commands run with your clone's own `.env` files: nothing from the bot's `.env` is passed on. A migration therefore changes whatever database your clone points to.
+- Stop an app that is already running from that clone first, or the new one may refuse to start.
 
 Kill switch: create `~/.dev-bot/.bot-paused` (or whatever `work_dir` is) and runs exit immediately.
 Schedule `dev-bot run` every ~15 minutes with Windows Task Scheduler; an internal lock prevents overlaps.

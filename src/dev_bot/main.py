@@ -11,6 +11,7 @@ from .epic import EpicPlanError, format_report, plan_epic
 from .epic_run import format_run, run_epic
 from .github import GitHubClient, resolve_token
 from .jira import JiraClient
+from .local_test import LocalTestError, local_test
 from .lock import LockHeld, RunLock
 from .notify import Notifier
 from .pipeline import Pipeline
@@ -39,7 +40,27 @@ def plan_epic_command(config_path: Path, key: str, use_engine: bool) -> int:
     return 1 if report.blocking else 0
 
 
-def run_epic_command(config_path: Path, key: str, dry_run: bool, use_engine: bool, replan: bool) -> int:
+def _local_test(pipeline: Pipeline, config_path: Path, key: str) -> int:
+    try:
+        print(local_test(pipeline, key, config_path.parent / ".env"))
+    except LocalTestError as exc:
+        print(f"{key}: local test not set up: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def local_command(config_path: Path, key: str) -> int:
+    """`dev-bot local KEY`: set up and start the local test branch of an Epic that is already built."""
+    pipeline = build_pipeline(config_path, dry_run=False)
+    try:
+        return _local_test(pipeline, config_path, key)
+    finally:
+        pipeline.state.close()
+
+
+def run_epic_command(
+    config_path: Path, key: str, dry_run: bool, use_engine: bool, replan: bool, local: bool = True
+) -> int:
     """`dev-bot epic KEY`: build the Epic's stories one after another as a stack of draft PRs."""
     pipeline = build_pipeline(config_path, dry_run)
     try:
@@ -62,7 +83,12 @@ def run_epic_command(config_path: Path, key: str, dry_run: bool, use_engine: boo
         print(format_report(run.report, pipeline.cfg.jira.base_url))
         return 1
     print(format_run(run))
-    return 1 if run.failed else 0
+    status = 1 if run.failed else 0
+    repo = pipeline.cfg.repo_for(run.report.epic.project)
+    has_prs = any(r.status in ("pr_opened", "existing") for r in run.results)
+    if local and not dry_run and has_prs and repo and repo.local_checkout:
+        status = max(status, _local_test(pipeline, config_path, key))
+    return status
 
 
 def build_pipeline(config_path: Path, dry_run: bool) -> Pipeline:
@@ -99,14 +125,20 @@ def main(argv: list[str] | None = None) -> int:
     epic.add_argument("--plan", action="store_true", help="print the plan only (read-only)")
     epic.add_argument("--no-engine", action="store_true", help="skip the engine review; deterministic checks only")
     epic.add_argument("--replan", action="store_true", help="review the Epic again instead of reusing the saved review")
+    epic.add_argument("--no-local", action="store_true", help="do not set up the local test branch afterwards")
+    again = sub.add_parser("local", help="merge a built Epic's PRs onto a local test branch, set it up and start it")
+    again.add_argument("key")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(message)s")
+    if args.command == "local":
+        return local_command(args.config, args.key)
     if args.command == "epic":
         if args.plan:
             return plan_epic_command(args.config, args.key, use_engine=not args.no_engine)
         return run_epic_command(
-            args.config, args.key, args.dry_run, use_engine=not args.no_engine, replan=args.replan
+            args.config, args.key, args.dry_run, use_engine=not args.no_engine, replan=args.replan,
+            local=not args.no_local,
         )
 
     pipeline = build_pipeline(args.config, args.dry_run)

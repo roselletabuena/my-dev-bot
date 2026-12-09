@@ -47,6 +47,10 @@ class RepoConfig:
     read_first: list[str] = field(default_factory=list)  # repo-relative files the engine reads before coding
     instructions: str = ""  # extra rules for the engine, specific to this repo
     transitions: dict[str, str] = field(default_factory=dict)  # per-repo override of [jira.transitions]
+    # After an Epic: merge its PRs onto a test branch in your own clone, set it up and start it (local_test.py).
+    local_checkout: str = ""  # path to that clone; empty = no local test step
+    local_setup_commands: list[str] = field(default_factory=list)  # e.g. install and migrate
+    local_run_command: str = ""  # starts the app and keeps running; empty = leave it to you
 
     @property
     def spec_aware(self) -> bool:
