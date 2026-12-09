@@ -48,7 +48,7 @@ token pushes; the bot then signs every commit and GitHub shows it as **Verified*
 there means commits are made unsigned, same as before.
 
 ## Models
-`[models.<engine>]` in `config.toml` picks a model for each kind of engine call; only the table matching `engine` is used. `config.example.toml` has a full set for both engines: Gemini models for `antigravity`, Claude models for `claude`. Each entry is a model id, or `{ model = "...", effort = "..." }`.
+`[models.<engine>]` in `config.toml` picks a model for each kind of engine call; each engine reads its own table, so only those for `engine` and `fallback_engine` are used. `config.example.toml` has a full set for both engines: Gemini models for `antigravity`, Claude models for `claude`. Each entry is a model id, or `{ model = "...", effort = "..." }`.
 
 The tasks are `epic_review`, `triage`, `routing`, `specify`, `plan`, `tasks`, `implement`, `bugfix`, `speckit`, `repair`, `repair_escalated` (repair round 3 onwards), `commits` and `pr_text`. A task left out uses `default`. With no table, each CLI uses its own default model.
 
@@ -116,5 +116,7 @@ Every engine prompt is a Jinja template in `src/dev_bot/prompts/` (`task.md`, `b
 ## Engines
 - `antigravity`: `agy --mode accept-edits --sandbox --output-format json -p ...` (verified headless; needs AI credits).
 - `claude`: `claude -p ... --permission-mode acceptEdits`, plus `--allowedTools Bash,PowerShell` in a ticket worktree, with `git push` and `gh` denied.
+
+Set `fallback_engine` to carry on when `engine` runs out of credits. The failed call is repeated on the fallback, in the same worktree, and the rest of the run stays there; the next run tries `engine` first again. Each engine uses its own `[models.<engine>]` table. Other failures (timeouts, failed checks, budget caps) do not switch. The messages that count as "out of credits" are listed in `src/dev_bot/engine/fallback.py`.
 
 **Commands are not confined to the worktree.** The engine reads ticket text, which anyone who can edit the ticket controls, and its commands run as your user. The bot's tokens are removed from its environment, but files such as `.env` and your stored git/`gh` logins remain reachable, and the diff guardrails do not see anything done outside the worktree. Run the bot under a dedicated account or in a VM if ticket authors are not fully trusted.

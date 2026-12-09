@@ -101,6 +101,7 @@ class Config:
     repos: list[RepoConfig]
     secrets: Secrets = field(default_factory=Secrets)
     engine: str = "antigravity"
+    fallback_engine: str = ""  # takes over when `engine` is out of credits; empty = fail the ticket
     # `[models.<engine>]`: engine name -> task (or "default") -> model. See engine.base.TASKS.
     models: dict[str, dict[str, ModelChoice]] = field(default_factory=dict)
     engine_timeout_s: int = 900
@@ -125,6 +126,9 @@ class Config:
     def engine_models(self) -> dict[str, ModelChoice]:
         """The per-task models for the engine in use; switching `engine` switches the whole set."""
         return self.models.get(self.engine, {})
+
+    def fallback_models(self) -> dict[str, ModelChoice]:
+        return self.models.get(self.fallback_engine, {})
 
     def repo_for(self, jira_project: str) -> RepoConfig | None:
         for repo in self.repos:
@@ -240,6 +244,7 @@ def load_config(path: Path, env_file: Path | None = None) -> Config:
 
     scalar_keys = (
         "engine",
+        "fallback_engine",
         "engine_timeout_s",
         "speckit_timeout_s",
         "speckit_max_turns",
@@ -255,5 +260,8 @@ def load_config(path: Path, env_file: Path | None = None) -> Config:
     extra = {k: raw[k] for k in scalar_keys if k in raw}
     if "work_dir" in raw:
         extra["work_dir"] = Path(raw["work_dir"]).expanduser()
+    fallback = extra.get("fallback_engine", "")
+    if fallback and (fallback not in ENGINES or fallback == extra.get("engine", Config.engine)):
+        raise ConfigError(f"fallback_engine: choose one of {', '.join(ENGINES)} that is not `engine`")
     models = _models_from_toml(raw.get("models", {}))
     return Config(jira=jira, repos=repos, secrets=secrets, models=models, **extra)

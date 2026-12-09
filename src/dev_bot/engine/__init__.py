@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 from .base import CodeEngine, EngineResult, ModelChoice, for_task
+
+if TYPE_CHECKING:  # config imports this package, so a runtime import would be circular
+    from ..config import Config
 
 
 def make_engine(name: str, models: Mapping[str, ModelChoice] | None = None) -> CodeEngine:
@@ -17,4 +21,14 @@ def make_engine(name: str, models: Mapping[str, ModelChoice] | None = None) -> C
     raise ValueError(f"unknown engine {name!r} (expected 'antigravity' or 'claude')")
 
 
-__all__ = ["CodeEngine", "EngineResult", "ModelChoice", "for_task", "make_engine"]
+def engine_from_config(cfg: Config) -> CodeEngine:
+    """The configured engine, backed by `fallback_engine` when one is set."""
+    engine = make_engine(cfg.engine, cfg.engine_models())
+    if not cfg.fallback_engine:
+        return engine
+    from .fallback import FallbackEngine
+
+    return FallbackEngine(engine, make_engine(cfg.fallback_engine, cfg.fallback_models()))
+
+
+__all__ = ["CodeEngine", "EngineResult", "ModelChoice", "engine_from_config", "for_task", "make_engine"]

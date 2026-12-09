@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .config import ConfigError, load_config
-from .engine import make_engine
+from .engine import engine_from_config
 from .epic import EpicPlanError, format_report, plan_epic
 from .epic_run import format_run, run_epic
 from .github import GitHubClient, resolve_token
@@ -29,7 +29,7 @@ def plan_epic_command(config_path: Path, key: str, use_engine: bool) -> int:
     """`dev-bot epic KEY --plan`: print the Epic's implementation plan. Read-only: no Jira writes, no git."""
     cfg = _load(config_path)
     jira = JiraClient(cfg.jira.base_url, cfg.secrets.jira_email, cfg.secrets.jira_api_token)
-    engine = make_engine(cfg.engine, cfg.engine_models()) if use_engine else None
+    engine = engine_from_config(cfg) if use_engine else None
     try:
         report = plan_epic(jira, engine, key, cfg)
     except EpicPlanError as exc:
@@ -76,7 +76,7 @@ def build_pipeline(config_path: Path, dry_run: bool) -> Pipeline:
         jira=JiraClient(cfg.jira.base_url, cfg.secrets.jira_email, cfg.secrets.jira_api_token),
         repos=RepoManager(cfg.work_dir, token=token, user_name=cfg.git_user_name, user_email=cfg.git_user_email, co_author_name=cfg.git_co_author_name, co_author_email=cfg.git_co_author_email),
         github=GitHubClient(token),
-        engine=make_engine(cfg.engine, cfg.engine_models()),
+        engine=engine_from_config(cfg),
         state=State(cfg.work_dir / "state.sqlite"),
         notifier=Notifier(cfg.secrets.slack_webhook),
         dry_run=dry_run,
