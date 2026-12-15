@@ -44,6 +44,24 @@ def test_happy_path_opens_draft_pr_and_pushes_bot_branch(build, origin, cfg):
     assert pipeline.state.count_today() == 1
 
 
+def test_jira_failure_after_the_pr_is_open_does_not_fail_the_story(build):
+    pipeline, jira, gh, _ = build(FakeEngine())
+
+    def comment(key, text):
+        if text.startswith("Draft PR opened"):
+            raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+        jira.calls.append(("comment", key, text))
+
+    jira.comment = comment
+    outcome = pipeline.process(make_issue())
+
+    assert outcome.status == "pr_opened"
+    assert outcome.pr_url == "https://github.com/acme/app/pull/1"
+    assert len(gh.opened) == 1
+    assert not any(c[0] == "comment" and "could not complete" in c[2] for c in jira.calls)
+    assert pipeline.state.count_today() == 1
+
+
 def test_vague_ticket_is_bounced_with_questions_and_not_coded(build):
     engine = FakeEngine(ready=False)
     pipeline, jira, gh, _ = build(engine)

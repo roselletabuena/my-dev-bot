@@ -232,8 +232,11 @@ class Pipeline:
             repo.name, branch, slot.base_branch if slot else repo.default_branch,
             f"{issue.key}: {issue.summary}", body, labels=["bot"],
         )
-        self._say(issue, f"Draft PR opened: {pr.url}")
-        self._move(issue, "in_review")
+        try:
+            self._say(issue, f"Draft PR opened: {pr.url}")
+            self._move(issue, "in_review")
+        except Exception:  # the PR exists: a Jira hiccup must not turn the story into a failure
+            log.exception("%s: PR opened (%s) but Jira could not be updated", issue.key, pr.url)
         return self._finish(Outcome(issue.key, "pr_opened", pr_url=pr.url, workflow=plan.workflow))
 
     # -- helpers -------------------------------------------------------------------------------
