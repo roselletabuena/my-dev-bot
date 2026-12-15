@@ -472,3 +472,12 @@ def test_lockfile_lines_do_not_count_towards_the_diff_cap(tmp_path):
     changes = manager.collect_changes(tmp_path, base)
     assert changes.lines == 1
     assert "package-lock.json" in changes.files  # still subject to the path rules
+
+
+def test_http_clients_open_a_new_connection_per_request():
+    # A kept-alive connection goes stale during a long engine call and the next request is reset.
+    from dev_bot.github import GitHubClient
+    from dev_bot.jira import JiraClient
+
+    assert JiraClient("https://x.example", "a@b.c", "token").session.headers["Connection"] == "close"
+    assert GitHubClient("token").session.headers["Connection"] == "close"

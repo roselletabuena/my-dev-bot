@@ -31,6 +31,8 @@ class GitHubClient:
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
+                # See JiraClient: a connection kept alive across a long engine call goes stale.
+                "Connection": "close",
             }
         )
 
