@@ -42,6 +42,7 @@ It exits 1 when the Epic cannot start, a story failed, or the local test step fa
 
 **Local test step.** For a repo that sets `local_checkout` (your own clone), `dev-bot epic KEY` ends by creating `test/<key>-stack` there from the default branch, merging every open PR of the Epic into it, running `local_setup_commands` (install, migrate) and starting `local_run_command`. On Windows the app opens in its own window; elsewhere its output goes to `{work_dir}/local-app.log`. `--no-local` skips the step, and a dry run never does it.
 - It stops without changing anything if the clone has uncommitted changes, or if the test branch has commits that are in no open PR (a fix you made while testing).
+- If two PRs conflict when merged, the engine resolves the conflicted files, with the same checks as for a restack, and the merge is committed on the test branch only; the summary lists those files so you can look at them. If the resolution fails, the merge is undone and your clone goes back to the branch it was on.
 - The commands run with your clone's own `.env` files: nothing from the bot's `.env` is passed on. A migration therefore changes whatever database your clone points to.
 - Stop an app that is already running from that clone first, or the new one may refuse to start.
 
@@ -56,7 +57,7 @@ there means commits are made unsigned, same as before.
 ## Models
 `[models.<engine>]` in `config.toml` picks a model for each kind of engine call; each engine reads its own table, so only those for `engine` and `fallback_engine` are used. `config.example.toml` has a full set for both engines: Gemini models for `antigravity`, Claude models for `claude`. Each entry is a model id, or `{ model = "...", effort = "..." }`.
 
-The tasks are `epic_review`, `triage`, `routing`, `specify`, `plan`, `tasks`, `implement`, `bugfix`, `speckit`, `repair`, `repair_escalated` (repair round 3 onwards), `commits` and `pr_text`. A task left out uses `default`. With no table, each CLI uses its own default model.
+The tasks are `epic_review`, `triage`, `routing`, `specify`, `plan`, `tasks`, `implement`, `bugfix`, `speckit`, `repair`, `repair_escalated` (repair round 3 onwards), `conflicts` (resolving merge and rebase conflicts), `commits` and `pr_text`. A task left out uses `default`. With no table, each CLI uses its own default model.
 
 ## Repos
 A ticket goes to the repo whose `jira_projects` lists the ticket's Jira project, so **one Jira project maps to exactly one repo** (config load fails if two repos claim the same project). To add a repo, add a `[[repos]]` block; `jql = '{projects} AND ...'` expands to `project in ("VS", "DS", ...)` from all repos, so the query needs no edit. `config.example.toml` has a Spec Kit app and a spec-free component library side by side.

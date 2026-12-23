@@ -19,7 +19,7 @@ _SECRET_PREFIXES = ("JIRA_", "GITHUB_", "GH_", "SLACK_")
 # Every kind of engine call the bot makes. `[models.<engine>]` in the config picks a model for each.
 TASKS = (
     "epic_review", "triage", "routing", "specify", "plan", "tasks", "implement", "bugfix", "speckit",
-    "repair", "repair_escalated", "commits", "pr_text",
+    "repair", "repair_escalated", "conflicts", "commits", "pr_text",
 )
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _TASK_FALLBACK = {"repair_escalated": "repair"}

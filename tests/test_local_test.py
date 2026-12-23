@@ -5,9 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from conftest import FakeGitHub, FakeJira, git, make_issue
+from conftest import FakeGitHub, FakeJira, git, keep_both_sides, make_issue
 from test_epic import blocked_by, story
 
+from dev_bot.engine.base import EngineResult
 from dev_bot.github import PullRequest
 from dev_bot.local_test import LocalTestError, local_test
 from dev_bot.notify import Notifier
@@ -123,3 +124,62 @@ def test_a_failing_setup_command_is_reported(stack, repo_cfg):
 
     with pytest.raises(LocalTestError, match="exit 3"):
         local_test(pipeline, "ELE-100", env_file)
+
+
+# -- two PRs that change the same lines ----------------------------------------------------------------
+class Resolver:
+    def __init__(self, how="keep"):
+        self.how, self.prompts = how, []
+
+    def run(self, workdir, prompt, timeout_s):
+        self.prompts.append(prompt)
+        if self.how == "keep":
+            return keep_both_sides(workdir, prompt)
+        return EngineResult(ok=False, error="credits exhausted")
+
+
+@pytest.fixture
+def clash(stack, tmp_path):
+    """ELE-1 and ELE-2 each change src/app.txt on top of main, so merging both conflicts."""
+    pipeline, clone, env_file = stack
+    seed = tmp_path / "seed"
+    for s in pipeline.jira.stories:
+        branch = Pipeline.branch_for(s)
+        git("checkout", "-B", branch, "main", cwd=seed)
+        (seed / "src" / "app.txt").write_text(f"hello {s.key}\n")
+        git("add", "-A", cwd=seed)
+        git(*ID, "commit", "-m", s.key, cwd=seed)
+        git("push", "--force", "origin", branch, cwd=seed)
+    return pipeline, clone, env_file
+
+
+def test_the_engine_resolves_a_merge_that_conflicts(clash):
+    pipeline, clone, env_file = clash
+    pipeline.engine = Resolver()
+
+    summary = local_test(pipeline, "ELE-100", env_file)
+
+    assert current(clone) == NAME
+    assert (clone / "src" / "app.txt").read_text() == "hello ELE-1\nhello ELE-2\n"
+    assert not git("status", "--porcelain", "--untracked-files=no", cwd=clone).strip()  # the merge is committed
+    assert "resolved conflicts in src/app.txt" in summary and "test branch only" in summary
+    assert pipeline.engine.prompts[0].startswith("MERGE CONFLICTS")
+    local_test(pipeline, "ELE-100", env_file)  # a merge commit is not taken for a fix of yours: it can be rebuilt
+
+
+def test_without_an_engine_a_conflict_still_stops_it(clash):
+    pipeline, clone, env_file = clash
+    with pytest.raises(LocalTestError, match="merge"):
+        local_test(pipeline, "ELE-100", env_file)
+    assert current(clone) == "main" and (clone / "src" / "app.txt").read_text() == "hello\n"
+
+
+def test_a_failed_resolution_puts_your_clone_back(clash):
+    pipeline, clone, env_file = clash
+    pipeline.engine = Resolver("fail")
+
+    with pytest.raises(LocalTestError, match="engine could not resolve it: the coding engine failed"):
+        local_test(pipeline, "ELE-100", env_file)
+
+    assert current(clone) == "main" and (clone / "src" / "app.txt").read_text() == "hello\n"
+    assert not (clone / ".git" / "MERGE_HEAD").exists()

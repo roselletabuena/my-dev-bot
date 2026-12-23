@@ -231,6 +231,21 @@ class FakeEngine:
         return EngineResult(ok=True, response="Changed the greeting.")
 
 
+def conflicted_in(prompt: str) -> list[str]:
+    """The files a MERGE CONFLICTS prompt lists."""
+    listed = prompt.split("Conflicted files:\n", 1)[1].split("\n\n", 1)[0]
+    return [line[2:] for line in listed.splitlines() if line.startswith("- ")]
+
+
+def keep_both_sides(workdir: Path, prompt: str) -> EngineResult:
+    """Resolve a MERGE CONFLICTS prompt the simple way: drop the markers and keep both sides' lines."""
+    for rel in conflicted_in(prompt):
+        path = workdir / rel
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        path.write_text("".join(l for l in lines if not l.startswith(("<<<<<<<", "=======", ">>>>>>>"))), encoding="utf-8")
+    return EngineResult(ok=True, response="Kept both sides.")
+
+
 def make_issue(key="ELE-1", summary="Fix greeting", project="ELE", description="Say hello electa", **fields) -> Issue:
     return Issue(key=key, summary=summary, description=description, project=project, **fields)
 

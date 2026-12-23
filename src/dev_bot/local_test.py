@@ -11,7 +11,8 @@ import os
 import subprocess
 from pathlib import Path
 
-from .engine.base import scrubbed_env
+from .conflicts import Resolution, conflicted_files, resolve
+from .engine.base import CodeEngine, scrubbed_env
 from .epic import plan_epic
 from .pipeline import Pipeline
 
@@ -32,8 +33,16 @@ def _git(checkout: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def build_branch(checkout: Path, default_branch: str, name: str, branches: list[str]) -> None:
-    """Create (or rebuild) `name` from the default branch with every branch in `branches` merged into it."""
+def build_branch(
+    checkout: Path, default_branch: str, name: str, branches: list[str],
+    engine: CodeEngine | None = None, timeout_s: int = 1800,
+) -> list[str]:
+    """Create (or rebuild) `name` from the default branch with every branch in `branches` merged into it.
+
+    A merge that conflicts is handed to `engine` to resolve; without an engine, or when its resolution does
+    not hold up, the merge is undone and the clone is put back on the branch it was on. Returns one line per
+    merge the engine resolved, naming its files, so you know which code on the test branch nobody reviewed.
+    """
     if _git(checkout, "status", "--porcelain", "--untracked-files=no"):
         raise LocalTestError(f"{checkout} has uncommitted changes; commit or stash them first")
     _git(checkout, "fetch", "origin")
@@ -45,13 +54,31 @@ def build_branch(checkout: Path, default_branch: str, name: str, branches: list[
 
     start = _git(checkout, "branch", "--show-current") or _git(checkout, "rev-parse", "HEAD")
     _git(checkout, "checkout", "--no-track", "-B", name, base)
+    resolved: list[str] = []
     for ref in refs:
         try:
             _git(checkout, "merge", "--no-edit", ref)
-        except LocalTestError:
-            subprocess.run(["git", "merge", "--abort"], cwd=checkout, capture_output=True)
-            _git(checkout, "checkout", start)
-            raise
+        except LocalTestError as exc:
+            fixed = _resolve_merge(checkout, name, ref, engine, timeout_s) if engine else None
+            if fixed is None or not fixed.ok:
+                subprocess.run(["git", "merge", "--abort"], cwd=checkout, capture_output=True)
+                _git(checkout, "checkout", start)
+                if fixed is not None:
+                    raise LocalTestError(f"merging {ref} conflicted and the engine could not resolve it: {fixed.problem}") from exc
+                raise
+            resolved.append(f"{ref}: the engine resolved conflicts in {', '.join(fixed.files)}")
+    return resolved
+
+
+def _resolve_merge(checkout: Path, name: str, ref: str, engine: CodeEngine, timeout_s: int) -> Resolution | None:
+    """Resolve and commit a conflicted merge. None when git stopped for a reason other than conflicts."""
+    if not conflicted_files(checkout):
+        return None
+    log.info("local test: merging %s conflicted; asking the engine to resolve it", ref)
+    fixed = resolve(engine, checkout, timeout_s, operation="merge", ours=f"{name} (the PRs merged so far)", theirs=ref)
+    if fixed.ok:
+        _git(checkout, "commit", "--no-edit")
+    return fixed
 
 
 def _env(env_file: Path) -> dict[str, str]:
@@ -98,7 +125,9 @@ def local_test(pipeline: Pipeline, key: str, env_file: Path) -> str:
         raise LocalTestError(f"{key} has no open PRs to test")
 
     name = f"test/{key.lower()}-stack"
-    build_branch(checkout, repo.default_branch, name, branches)
+    resolved = build_branch(
+        checkout, repo.default_branch, name, branches, pipeline.engine, pipeline.cfg.engine_timeout_s
+    )
     env = _env(env_file)
     for command in repo.local_setup_commands:
         log.info("local test: %s", command)
@@ -112,6 +141,8 @@ def local_test(pipeline: Pipeline, key: str, env_file: Path) -> str:
             raise LocalTestError(f"`{command}` failed (exit {code}); {name} is checked out in {checkout}")
 
     summary = f"Local test: {name} in {checkout} holds {len(branches)} open PR(s)."
+    if resolved:  # merge commits on the test branch only; the PRs themselves are unchanged
+        summary += "\nConflicts resolved on the test branch only (check them):\n" + "\n".join(f"- {r}" for r in resolved)
     if repo.local_run_command:
         where = _start(repo.local_run_command, checkout, env, pipeline.cfg.work_dir / "local-app.log")
         summary += f"\nStarted `{repo.local_run_command}` {where}."

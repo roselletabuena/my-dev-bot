@@ -122,6 +122,7 @@ bugfix           = "gemini-4-neon-high"
 speckit          = "gemini-4-neon-high"
 repair           = "gemini-4-neon-high"
 repair_escalated = "gemini-4-neon-xhigh"
+conflicts        = "gemini-4-neon-high"
 triage           = "gemini-4-neon-medium"
 routing          = "gemini-4-hydrogen-medium"
 commits          = "gemini-4-hydrogen-medium"
@@ -138,6 +139,7 @@ bugfix           = { model = "claude-sonnet-5-5", effort = "high" }
 speckit          = { model = "claude-opus-5-5", effort = "high" }
 repair           = { model = "claude-sonnet-5-5", effort = "high" }
 repair_escalated = { model = "claude-opus-5-5", effort = "high" }
+conflicts        = { model = "claude-opus-5-5", effort = "high" }
 triage           = { model = "claude-sonnet-5-5", effort = "medium" }
 routing          = { model = "claude-sonnet-5-5", effort = "low" }
 commits          = { model = "claude-haiku-5-5", effort = "medium" }
