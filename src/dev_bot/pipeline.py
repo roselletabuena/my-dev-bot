@@ -173,29 +173,9 @@ class Pipeline:
                 log.warning("%s: %s stage incomplete; engine reply:\n%s", issue.key, stage.name, result.response.strip())
                 return self._fail(issue, f"The {stage.name} stage is incomplete: {problem}", plan.workflow)
 
-        # Checks may fail on code the engine just wrote (lint, types, tests). Feed the failure back
-        # for a bounded number of repair rounds; each round re-verifies the diff before re-checking.
-        repairs = 0
-        while True:
-            check_results = guardrails.run_commands(repo.check_commands, worktree, extra_env=command_env)
-            failed = self._first_failure(check_results)
-            if failed is None:
-                break
-            if repairs >= self.cfg.repair_rounds:
-                suffix = f" (after {repairs} repair attempt(s))" if repairs else ""
-                return self._fail(issue, f"`{failed.command}` failed{suffix}:\n{failed.output_tail}", plan.workflow)
-            repairs += 1
-            log.info("%s: `%s` failed; repair round %d/%d", issue.key, failed.command, repairs, self.cfg.repair_rounds)
-            task = "repair" if repairs <= ESCALATE_AFTER_REPAIRS else "repair_escalated"
-            fix = for_task(self.engine, task).run(
-                worktree, build_repair_prompt(issue, rules, failed.command, failed.output_tail), self.cfg.engine_timeout_s
-            )
-            if not fix.ok:
-                return self._fail(issue, f"The coding engine failed during repair: {fix.error}", plan.workflow)
-            problems = guardrails.check_changes(self.repos.collect_changes(worktree, base), rules)
-            if problems:
-                bullets = "\n".join(f"- {p}" for p in problems)
-                return self._fail(issue, f"Guardrails rejected the repaired change:\n{bullets}", plan.workflow)
+        check_results, repairs, problem = self.check_and_repair(issue, rules, worktree, base)
+        if problem:
+            return self._fail(issue, problem, plan.workflow)
 
         # Setup/checks can modify files (lockfiles, formatters), so re-verify the final diff.
         changes = self.repos.collect_changes(worktree, base)
@@ -238,6 +218,38 @@ class Pipeline:
         except Exception:  # the PR exists: a Jira hiccup must not turn the story into a failure
             log.exception("%s: PR opened (%s) but Jira could not be updated", issue.key, pr.url)
         return self._finish(Outcome(issue.key, "pr_opened", pr_url=pr.url, workflow=plan.workflow))
+
+    def check_and_repair(
+        self, issue: Issue, rules: RepoConfig, worktree: Path, base: str
+    ) -> tuple[list[guardrails.CheckResult], int, str]:
+        """Run the repo's checks, feeding failures back to the engine for up to `repair_rounds` rounds.
+
+        Checks may fail on code the engine just wrote (lint, types, tests); each round re-verifies the diff
+        against `base` before checking again. Returns the last check results, the number of repair rounds,
+        and why it gave up ("" when the checks pass).
+        """
+        command_env = rules.command_env(self.cfg.work_dir)
+        repairs = 0
+        while True:
+            check_results = guardrails.run_commands(rules.check_commands, worktree, extra_env=command_env)
+            failed = self._first_failure(check_results)
+            if failed is None:
+                return check_results, repairs, ""
+            if repairs >= self.cfg.repair_rounds:
+                suffix = f" (after {repairs} repair attempt(s))" if repairs else ""
+                return check_results, repairs, f"`{failed.command}` failed{suffix}:\n{failed.output_tail}"
+            repairs += 1
+            log.info("%s: `%s` failed; repair round %d/%d", issue.key, failed.command, repairs, self.cfg.repair_rounds)
+            task = "repair" if repairs <= ESCALATE_AFTER_REPAIRS else "repair_escalated"
+            fix = for_task(self.engine, task).run(
+                worktree, build_repair_prompt(issue, rules, failed.command, failed.output_tail), self.cfg.engine_timeout_s
+            )
+            if not fix.ok:
+                return check_results, repairs, f"The coding engine failed during repair: {fix.error}"
+            problems = guardrails.check_changes(self.repos.collect_changes(worktree, base), rules)
+            if problems:
+                bullets = "\n".join(f"- {p}" for p in problems)
+                return check_results, repairs, f"Guardrails rejected the repaired change:\n{bullets}"
 
     # -- helpers -------------------------------------------------------------------------------
     @staticmethod
