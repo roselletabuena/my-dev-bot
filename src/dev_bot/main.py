@@ -85,7 +85,7 @@ def run_epic_command(
     print(format_run(run))
     status = 1 if run.failed else 0
     repo = pipeline.cfg.repo_for(run.report.epic.project)
-    has_prs = any(r.status in ("pr_opened", "existing") for r in run.results)
+    has_prs = any(r.status in ("pr_opened", "existing", "restacked", "restack_failed") for r in run.results)
     if local and not dry_run and has_prs and repo and repo.local_checkout:
         status = max(status, _local_test(pipeline, config_path, key))
     return status

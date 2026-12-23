@@ -202,19 +202,70 @@ class RepoManager:
         key = self.root / "signing_key"
         return key if key.is_file() else None
 
-    def _commit_staged(self, worktree: Path, message: str) -> None:
-        if self.co_author_name and self.co_author_email:
-            message = f"{message.rstrip()}\n\nCo-authored-by: {self.co_author_name} <{self.co_author_email}>"
+    def _identity(self) -> list[str]:
+        """`-c` options that make git commit as the bot, signed when a signing key is present."""
         signing = self._signing_key
         extra = (
             ["-c", "gpg.format=ssh", "-c", f"user.signingkey={signing}", "-c", "commit.gpgsign=true"]
             if signing else []
         )
-        self._git(
-            "-c", f"user.name={self.user_name}", "-c", f"user.email={self.user_email}", *extra,
-            "commit", "-m", message,
-            cwd=worktree,
+        return ["-c", f"user.name={self.user_name}", "-c", f"user.email={self.user_email}", *extra]
+
+    def _commit_staged(self, worktree: Path, message: str) -> None:
+        if self.co_author_name and self.co_author_email:
+            message = f"{message.rstrip()}\n\nCo-authored-by: {self.co_author_name} <{self.co_author_email}>"
+        self._git(*self._identity(), "commit", "-m", message, cwd=worktree)
+
+    # -- moving a branch onto another (restacking an Epic) --------------------------------------
+    def contains(self, repo: RepoConfig, older: str, newer: str) -> bool:
+        """True when ref `newer` already contains every commit of ref `older` (refs as given, e.g. origin/x or a sha)."""
+        proc = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", older, newer],
+            cwd=self.cache_path(repo), capture_output=True, text=True, stdin=subprocess.DEVNULL,
         )
+        return proc.returncode == 0
+
+    def sha(self, repo: RepoConfig, ref: str) -> str:
+        return self._git("rev-parse", ref, cwd=self.cache_path(repo)).strip()
+
+    def rebase(self, worktree: Path, onto: str, upstream: str) -> bool:
+        """Replay the worktree branch's commits after `upstream` on top of `onto`, as the bot.
+
+        Returns True when done, False when git stopped on a conflict (resolve it, then `rebase_continue`).
+        """
+        return self._rebase_step(worktree, "--onto", onto, upstream)
+
+    def rebase_continue(self, worktree: Path) -> bool:
+        staged = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=worktree, stdin=subprocess.DEVNULL)
+        if staged.returncode == 0:  # the resolution left this commit with nothing of its own: drop it
+            return self._rebase_step(worktree, "--skip")
+        return self._rebase_step(worktree, "--continue")
+
+    def commit_on_top(self, worktree: Path, message: str) -> None:
+        """Everything in the working tree as one more bot commit on the branch."""
+        self._git("add", "-A", cwd=worktree)
+        self._commit_staged(worktree, message)
+
+    def rebase_abort(self, worktree: Path) -> None:
+        self._git("rebase", "--abort", cwd=worktree, check=False)
+
+    def _rebase_step(self, worktree: Path, *args: str) -> bool:
+        proc = subprocess.run(
+            ["git", *self._identity(), "-c", "core.editor=true", "rebase", *args],
+            cwd=worktree, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        )
+        if proc.returncode == 0:
+            return True
+        if self._rebasing(worktree) and self._git("diff", "--name-only", "--diff-filter=U", cwd=worktree).strip():
+            return False
+        raise GitError(f"git rebase failed ({proc.returncode}): {(proc.stderr or proc.stdout).strip()[-800:]}")
+
+    def _rebasing(self, worktree: Path) -> bool:
+        for name in ("rebase-merge", "rebase-apply"):
+            path = self._git("rev-parse", "--git-path", name, cwd=worktree).strip()
+            if (worktree / path).exists():
+                return True
+        return False
 
     def commit(self, worktree: Path, message: str, base: str) -> None:
         """One bot-authored commit on top of `base` (squashing any commits the engine made).

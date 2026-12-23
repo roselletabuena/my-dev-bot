@@ -132,13 +132,24 @@ class FakeGitHub:
     def __init__(self):
         self.opened: list[dict] = []
         self.existing: dict[str, PullRequest] = {}  # branch -> a PR that is already open for it
+        self.rebased: list[tuple[int, str]] = []  # (PR number, new base) for every PR moved to another base
+        self.comments: list[tuple[int, str]] = []
+
+    def set_base(self, repo, number, base):
+        self.rebased.append((number, base))
+        for pr in self.existing.values():
+            if pr.number == number:
+                pr.base = base
+
+    def comment(self, repo, number, body):
+        self.comments.append((number, body))
 
     def find_open_pr(self, repo, branch):
         return self.existing.get(branch)
 
     def open_draft_pr(self, repo, branch, base, title, body, labels=None):
         self.opened.append({"repo": repo, "branch": branch, "base": base, "title": title, "body": body})
-        pr = PullRequest(len(self.opened), f"https://github.com/{repo}/pull/{len(self.opened)}")
+        pr = PullRequest(len(self.opened), f"https://github.com/{repo}/pull/{len(self.opened)}", base)
         self.existing[branch] = pr  # like GitHub: the PR is now open
         return pr
 

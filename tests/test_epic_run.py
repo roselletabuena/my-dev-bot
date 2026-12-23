@@ -6,7 +6,7 @@ import json
 import re
 
 import pytest
-from conftest import FakeEngine, FakeGitHub, FakeJira, git, make_issue
+from conftest import FakeEngine, FakeGitHub, FakeJira, git, keep_both_sides, make_issue
 from test_epic import blocked_by, story
 
 from dev_bot import main as cli
@@ -45,13 +45,22 @@ class EpicRunJira(FakeJira):
 class StoryEngine(FakeEngine):
     """Implements each ticket by writing its own file, and records what the worktree held when it started."""
 
-    def __init__(self, fail_for=(), **kw):
+    def __init__(self, fail_for=(), shared=False, resolve="keep", **kw):
         super().__init__(epic_plan=REVIEW, **kw)
         self.fail_for = set(fail_for)
+        self.shared = shared  # every story also rewrites src/app.txt, so stories built apart conflict
+        self.resolve = resolve  # keep (both sides) | leave (the markers) | stray (also edits another file)
         self.seen: dict[str, list[str]] = {}
         self.story_prompts: dict[str, str] = {}
 
     def run(self, workdir, prompt, timeout_s):
+        if prompt.startswith("MERGE CONFLICTS"):
+            self.prompts.append(prompt)
+            if self.resolve == "leave":
+                return EngineResult(ok=True, response="Done.")
+            if self.resolve == "stray":
+                (workdir / "src" / "extra.txt").write_text("not asked for\n", encoding="utf-8")
+            return keep_both_sides(workdir, prompt)
         m = re.match(r"You are implementing Jira ticket (\S+) in", prompt)
         if not m:
             return super().run(workdir, prompt, timeout_s)
@@ -62,6 +71,8 @@ class StoryEngine(FakeEngine):
         if key in self.fail_for:
             return EngineResult(ok=False, error="credits exhausted")
         (workdir / "src" / f"{key}.txt").write_text(f"{key}\n", encoding="utf-8")
+        if self.shared:
+            (workdir / "src" / "app.txt").write_text(f"hello {key}\n", encoding="utf-8")
         return EngineResult(ok=True, response="Done.")
 
 
@@ -238,16 +249,81 @@ def test_running_it_again_picks_up_where_it_stopped(make, origin):
 
     run = run_epic(pipeline, "ELE-100")
 
-    # ELE-1 and ELE-4 already have PRs and are left alone; ELE-2 and ELE-3 are now built on ELE-1.
+    # ELE-1 is left alone; ELE-2 and ELE-3 are now built on ELE-1; ELE-4's PR, built beside them on ELE-1,
+    # is moved on top of ELE-3, so ELE-5 (which needs both) is built on it.
     assert statuses(run) == [
-        ("ELE-1", "existing"), ("ELE-2", "pr_opened"), ("ELE-3", "pr_opened"), ("ELE-4", "existing"), ("ELE-5", "skipped"),
+        ("ELE-1", "existing"), ("ELE-2", "pr_opened"), ("ELE-3", "pr_opened"), ("ELE-4", "restacked"), ("ELE-5", "pr_opened"),
     ]
-    b = {k: branch(pipeline, stories, k) for k in ("ELE-1", "ELE-2", "ELE-3")}
-    assert [(pr["branch"], pr["base"]) for pr in gh.opened[2:]] == [(b["ELE-2"], b["ELE-1"]), (b["ELE-3"], b["ELE-2"])]
-    # ELE-4's PR sits beside ELE-3, not under it, so ELE-5 (which needs both) is held for a person to rebase.
-    assert "ELE-4 has a PR that is not under" in run.results[4].detail
+    b = {k: branch(pipeline, stories, k) for k in ("ELE-1", "ELE-2", "ELE-3", "ELE-4", "ELE-5")}
+    assert [(pr["branch"], pr["base"]) for pr in gh.opened[2:]] == [
+        (b["ELE-2"], b["ELE-1"]), (b["ELE-3"], b["ELE-2"]), (b["ELE-5"], b["ELE-4"]),
+    ]
+    assert gh.rebased == [(2, b["ELE-3"])]  # ELE-4's PR is opened against ELE-3 now
+    assert git("rev-list", "--count", f"{b['ELE-3']}..{b['ELE-4']}", cwd=origin).strip() == "1"
+    assert "without conflicts" in gh.comments[0][1]
+    assert not any(p.startswith("MERGE CONFLICTS") for p in engine.prompts)
     assert not any(p.startswith("EPIC PLAN") for p in engine.prompts[before:])  # the saved review was reused
     assert "ELE-1" not in {m.group(1) for p in engine.prompts[before:] if (m := re.match(r"You are implementing Jira ticket (\S+)", p))}
+    assert not run.failed
+
+
+# -- restacking a PR that sits beside the stack ------------------------------------------------------
+def beside(make, origin, **engine_kw):
+    """ELE-4 built beside ELE-2 and ELE-3, every story changing src/app.txt; then ELE-2 is fixed and the Epic run again."""
+    stories = five_stories()
+    pipeline, jira, gh, engine = make(stories, StoryEngine(fail_for={"ELE-2"}, shared=True, **engine_kw))
+    run_epic(pipeline, "ELE-100")
+    engine.fail_for.clear()
+    b4 = branch(pipeline, stories, "ELE-4")
+    return pipeline, gh, engine, stories, b4, git("rev-parse", b4, cwd=origin).strip()
+
+
+def test_the_engine_resolves_conflicts_when_a_pr_is_moved_onto_the_stack(make, origin):
+    pipeline, gh, engine, stories, b4, _ = beside(make, origin)
+
+    run = run_epic(pipeline, "ELE-100")
+
+    assert statuses(run)[3:] == [("ELE-4", "restacked"), ("ELE-5", "pr_opened")]
+    assert "the engine resolved conflicts in src/app.txt" in run.results[3].detail
+    asked = next(p for p in engine.prompts if p.startswith("MERGE CONFLICTS"))
+    assert "- src/app.txt" in asked and "ELE-4: FE: ELE-4" in asked
+    moved = git("show", f"{b4}:src/app.txt", cwd=origin)
+    assert "hello ELE-3" in moved and "hello ELE-4" in moved and "<<<<<<<" not in moved
+    assert git("show", f"{b4}:src/ELE-3.txt", cwd=origin) == "ELE-3\n"  # it now has the stack under it
+    number, body = gh.comments[0]
+    assert number == 2 and "`src/app.txt`" in body and "review them closely" in body
+
+
+def test_a_resolution_that_leaves_markers_is_not_pushed(make, origin):
+    pipeline, gh, engine, stories, b4, before = beside(make, origin, resolve="leave")
+
+    run = run_epic(pipeline, "ELE-100")
+
+    assert statuses(run)[3:] == [("ELE-4", "restack_failed"), ("ELE-5", "skipped")]
+    assert "conflict markers are still in src/app.txt" in run.results[3].detail
+    assert "depends on ELE-4 (restack_failed)" in run.results[4].detail
+    assert git("rev-parse", b4, cwd=origin).strip() == before  # the PR is exactly as it was
+    assert gh.rebased == [] and gh.comments == [] and run.failed
+
+
+def test_a_resolution_that_touches_other_files_is_not_pushed(make, origin):
+    pipeline, gh, engine, stories, b4, before = beside(make, origin, resolve="stray")
+    run = run_epic(pipeline, "ELE-100")
+    assert run.results[3].status == "restack_failed"
+    assert "changed files that had no conflict: src/extra.txt" in run.results[3].detail
+    assert git("rev-parse", b4, cwd=origin).strip() == before
+
+
+def test_a_dry_run_tries_the_move_but_pushes_nothing(make, origin):
+    pipeline, gh, engine, stories, b4, before = beside(make, origin, resolve="leave")
+    run_epic(pipeline, "ELE-100")  # ELE-2 and ELE-3 are pushed; ELE-4 could not be moved
+    engine.resolve, pipeline.dry_run = "keep", True
+
+    run = run_epic(pipeline, "ELE-100")
+
+    assert run.results[3].status == "existing" and "dry run: moved onto" in run.results[3].detail
+    assert "ELE-4 has a PR that is not under" in run.results[4].detail  # nothing to build ELE-5 on
+    assert git("rev-parse", b4, cwd=origin).strip() == before and gh.rebased == []
 
 
 def test_the_review_is_kept_so_every_run_uses_the_same_contracts(make):
