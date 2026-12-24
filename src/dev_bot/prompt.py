@@ -32,6 +32,10 @@ def build_repair_prompt(issue: Issue, repo: RepoConfig, command: str, output: st
     return render("repair.md", issue=issue, repo=repo, command=command, output=output)
 
 
+def build_stage_followup_prompt(issue: Issue, repo: RepoConfig, stage: str, problem: str) -> str:
+    return render("stage_followup.md", issue=issue, repo=repo, stage=stage, problem=problem)
+
+
 def build_triage_prompt(issue: Issue, epic_context: str = "") -> str:
     """`epic_context`: for a story of an Epic, what the Epic's review already decided (see build_epic_context_prompt)."""
     return render("triage.md", issue=issue, epic_context=epic_context)

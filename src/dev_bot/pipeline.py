@@ -13,7 +13,7 @@ from .jira import Issue, JiraClient
 from .notify import Notifier
 from .orchestrator import RoutingError, route_ticket
 from .pr_description import build_description
-from .prompt import build_repair_prompt
+from .prompt import build_repair_prompt, build_stage_followup_prompt
 from .repo import RepoManager, slugify
 from .skills import reported_skills
 from .state import State
@@ -170,8 +170,25 @@ class Pipeline:
                 return self._fail(issue, f"Guardrails rejected the change{during}:\n{bullets}", plan.workflow)
             problem = stage.verify(worktree, changes.files, result.response)
             if problem:
-                log.warning("%s: %s stage incomplete; engine reply:\n%s", issue.key, stage.name, result.response.strip())
-                return self._fail(issue, f"The {stage.name} stage is incomplete: {problem}", plan.workflow)
+                # The worktree still holds what the engine wrote: ask it once to finish what is missing
+                # instead of throwing the whole stage away.
+                log.warning("%s: %s stage incomplete (%s); asking the engine to finish it", issue.key, stage.name, problem)
+                followup = engine.run(
+                    worktree, build_stage_followup_prompt(issue, rules, stage.name, problem),
+                    stage.timeout_s or self.cfg.engine_timeout_s,
+                )
+                if not followup.ok:
+                    return self._fail(issue, f"The coding engine failed finishing the {stage.name} stage: {followup.error}", plan.workflow)
+                changes = self.repos.collect_changes(worktree, base)
+                problems = guardrails.check_changes(changes, rules)
+                if problems:
+                    bullets = "\n".join(f"- {p}" for p in problems)
+                    return self._fail(issue, f"Guardrails rejected the change{during}:\n{bullets}", plan.workflow)
+                reply = f"{result.response}\n{followup.response}"  # the closing lines may be in either
+                problem = stage.verify(worktree, changes.files, reply)
+                if problem:
+                    log.warning("%s: %s stage still incomplete; engine reply:\n%s", issue.key, stage.name, followup.response.strip())
+                    return self._fail(issue, f"The {stage.name} stage is incomplete: {problem}", plan.workflow)
 
         check_results, repairs, problem = self.check_and_repair(issue, rules, worktree, base)
         if problem:

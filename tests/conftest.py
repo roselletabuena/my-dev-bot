@@ -172,7 +172,9 @@ class FakeEngine:
         stage_replies: dict[str, str] | None = None,  # prompt prefix -> reply text (default "done")
         epic_plan: str = EPIC_READY,  # raw reply to the EPIC PLAN prompt
         commit_plan: str | None = None,  # raw reply to the ATOMIC COMMITS prompt (None -> invalid/fallback)
+        followup_edits: dict[str, str] | None = None,  # files the STAGE FOLLOW-UP call adds
     ):
+        self.followup_edits = followup_edits or {}
         self.epic_plan = epic_plan
         self.commit_plan = commit_plan
         self.route = route
@@ -223,6 +225,12 @@ class FakeEngine:
             if self.description == "garbage":
                 return EngineResult(ok=True, response="Sure, here is a PR about greetings.")
             return EngineResult(ok=True, response=FILLED)
+        if prompt.startswith("STAGE FOLLOW-UP"):
+            for rel, content in self.followup_edits.items():
+                target = workdir / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            return EngineResult(ok=True, response="Added the missing files.")
         if prompt.startswith("REPAIR"):
             if self.repair_fail:
                 return EngineResult(ok=False, error="repair crashed")

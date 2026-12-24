@@ -128,3 +128,23 @@ def test_speckit_cannot_be_mixed_with_routed_workflows(tmp_path: Path):
     )
     with pytest.raises(ConfigError, match="only workflow"):
         load_config(path, env_file=tmp_path / "none.env")
+
+
+def test_a_missing_artifact_is_asked_for_in_the_same_worktree_before_the_stage_fails(speckit, build):
+    engine = FakeEngine(
+        stages={"SPECKIT COMMAND": {f"{NEW}/spec.md": "x\n", f"{NEW}/tasks.md": "- [x] T001 [ELE-1] g\n", **CODE}},
+        stage_replies={"SPECKIT COMMAND": "TRACK: 1"},
+        followup_edits={f"{NEW}/{a}": "x\n" for a in ARTIFACTS if a != "spec.md"},
+    )
+    pipeline, _, gh, _ = build(engine)
+    outcome = pipeline.process(make_issue())
+
+    assert outcome.status == "pr_opened", outcome.detail
+    followups = [p for p in engine.prompts if p.startswith("STAGE FOLLOW-UP")]
+    assert len(followups) == 1 and "is missing: research.md" in followups[0]
+
+
+def test_a_stage_that_is_still_incomplete_after_the_follow_up_opens_no_pr(speckit, build):
+    outcome, engine, gh = run(build, {f"{NEW}/spec.md": "x\n", **CODE}, "TRACK: 1")
+    assert outcome.status == "failed" and "is missing: research.md" in outcome.detail
+    assert sum(p.startswith("STAGE FOLLOW-UP") for p in engine.prompts) == 1 and not gh.opened
