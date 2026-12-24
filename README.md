@@ -87,7 +87,7 @@ commands from config -> re-verify diff -> commit (repo hooks run) -> push -> dra
 Failures comment on the ticket, move it to the `needs_info` status, keep the claim label, and notify Slack if configured.
 
 ## `/speckit` repos (no orchestrator)
-A repo with `workflows = ["speckit"]` is not routed: after the readiness check, every ticket (stories and bugs alike, including each story of an Epic) runs the repo's own `/speckit` command (`.agents/workflows/speckit.md`) in one engine call. The command's triage step picks the track; the bot tells it to leave worktrees, commits, the PR and Jira to the bot. Workflow labels such as `bot-bugfix` have no effect on these repos.
+A repo with `workflows = ["speckit"]` is not routed: after the readiness check, every ticket (stories and bugs alike, including each story of an Epic) runs the repo's own `/speckit` command (`.agents/workflows/speckit.md`, or else the skill `.agents/skills/speckit/SKILL.md`) in one engine call. The command's triage step picks the track (a command without one gets its triage rules from the repo's `instructions`); the bot tells it to leave worktrees, commits, the PR and Jira to the bot. Workflow labels such as `bot-bugfix` have no effect on these repos.
 
 The bot then checks the result against the track the engine reports:
 

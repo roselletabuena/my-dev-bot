@@ -51,6 +51,23 @@ def test_every_ticket_runs_the_speckit_command_without_routing(speckit, build, i
     assert NEW not in prompt and "do not choose the name yourself" in prompt  # /speckit names the folder
 
 
+def test_a_speckit_skill_is_the_command_when_there_is_no_workflow_file(origin: Path, repo_cfg, build, tmp_path: Path):
+    repo_cfg.workflows = ["speckit"]
+    repo_cfg.allowed_paths.append("tests/")
+    seed = tmp_path / "seed"
+    (seed / ".agents" / "skills" / "speckit").mkdir(parents=True)
+    (seed / ".agents" / "skills" / "speckit" / "SKILL.md").write_text("---\nname: speckit\n---\n")
+    git("add", "-A", cwd=seed)
+    git(*GIT_ID, "commit", "-m", "add speckit skill", cwd=seed)
+    git("push", "origin", "main", cwd=seed)
+
+    outcome, engine, _ = run(build, full_spec(), "TRACK: 1")
+
+    assert outcome.status == "pr_opened", outcome.detail
+    prompt = next(p for p in engine.prompts if p.startswith("SPECKIT COMMAND"))
+    assert "`.agents/skills/speckit/SKILL.md`" in prompt
+
+
 def test_a_repo_without_the_command_hands_the_ticket_back(repo_cfg, build):
     repo_cfg.workflows = ["speckit"]
     outcome, engine, gh = run(build, CODE, "TRACK: 2")

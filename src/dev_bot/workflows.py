@@ -15,7 +15,7 @@ from pathlib import Path
 from .config import SPECKIT, Config, RepoConfig
 from .engine.base import Limits
 from .jira import Issue
-from .orchestrator import AMEND, BUGFIX, SPECKIT_COMMAND, TASK, Route
+from .orchestrator import AMEND, BUGFIX, TASK, Route, speckit_command
 from .prompt import build_bugfix_prompt, build_speckit_prompt, build_stage_prompt, build_task_prompt
 from .skills import Guidance, gather_guidance
 from .specs import is_check_task, next_folder, short_name, unfinished_tasks
@@ -144,7 +144,7 @@ def _speckit_stage(
     tag = f"[{issue.key}]"
     # A new spec folder is named by the command's own specify step, not by the bot.
     prompt = build_speckit_prompt(
-        issue, repo, SPECKIT_COMMAND, f"{cfg.jira.base_url}/browse/{issue.key}", agents_md, guide
+        issue, repo, speckit_command(worktree), f"{cfg.jira.base_url}/browse/{issue.key}", agents_md, guide
     )
 
     def halts(reply: str) -> str | None:

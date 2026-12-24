@@ -19,7 +19,8 @@ from .triage import extract_json
 log = logging.getLogger("dev_bot")
 
 BUGFIX, FEATURE, AMEND, TASK = "bugfix", "feature", "amend", "task"
-SPECKIT_COMMAND = ".agents/workflows/speckit.md"  # the source of the repo's `/speckit` command
+# Where a repo keeps its `/speckit` command, first match wins: a workflow file, or a skill of that name.
+SPECKIT_COMMANDS = (".agents/workflows/speckit.md", ".agents/skills/speckit/SKILL.md")
 WORKFLOWS = (BUGFIX, FEATURE, AMEND, TASK)
 ROUTING_ORDER = (BUGFIX, AMEND, FEATURE, TASK)  # the order the classifier is offered them in
 
@@ -40,6 +41,11 @@ class Route:
     candidates: list[Spec] = field(default_factory=list, repr=False)
 
 
+def speckit_command(worktree: Path) -> str | None:
+    """The repo-relative path of the repo's `/speckit` command, or None when it has none."""
+    return next((path for path in SPECKIT_COMMANDS if (worktree / path).is_file()), None)
+
+
 def route_ticket(issue: Issue, worktree: Path, repo: RepoConfig, cfg: Config, engine: CodeEngine) -> Route:
     """Cheap, deterministic signals first; the engine is asked only when they leave it open.
 
@@ -47,9 +53,10 @@ def route_ticket(issue: Issue, worktree: Path, repo: RepoConfig, cfg: Config, en
     sent down the feature/amend path.
     """
     if repo.allows(SPECKIT):  # no labels, issue type or classifier: every ticket goes to the same command
-        if not (worktree / SPECKIT_COMMAND).is_file():
+        if not speckit_command(worktree):
+            wanted = " or ".join(f"`{path}`" for path in SPECKIT_COMMANDS)
             raise RoutingError(
-                [f"{repo.name} is set to run `/speckit`, but `{SPECKIT_COMMAND}` is not on {repo.default_branch}. Restore it or change the repo's workflows."]
+                [f"{repo.name} is set to run `/speckit`, but {wanted} is not on {repo.default_branch}. Restore it or change the repo's workflows."]
             )
         return Route(SPECKIT, f"{repo.name} sends every ticket to /speckit")
     allowed = [wf for wf in ROUTING_ORDER if repo.allows(wf)]
