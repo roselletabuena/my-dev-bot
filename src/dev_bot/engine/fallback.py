@@ -59,9 +59,9 @@ class FallbackEngine:
             self._switched[0] = True
             log.warning(
                 "%s is out of credits (%s); using %s for the rest of this run",
-                type(self.primary).__name__,
+                getattr(self.primary, "label", type(self.primary).__name__),
                 result.error,
-                type(self.fallback).__name__,
+                getattr(self.fallback, "label", type(self.fallback).__name__),
             )
         # The same worktree: whatever the first engine had already edited is still there.
         return self.fallback.run(workdir, prompt, timeout_s)

@@ -48,6 +48,27 @@ class GitHubClient:
         prs = resp.json()
         return PullRequest(prs[0]["number"], prs[0]["html_url"], prs[0]["base"]["ref"]) if prs else None
 
+    def get_pr(self, repo: str, number: int) -> dict:
+        resp = self.session.get(f"https://api.github.com/repos/{repo}/pulls/{number}", timeout=30)
+        resp.raise_for_status()
+        return resp.json()
+
+    def pr_commits(self, repo: str, number: int) -> list[dict]:
+        """The PR's commits (GitHub lists at most 250)."""
+        commits: list[dict] = []
+        for page in range(1, 4):
+            resp = self.session.get(
+                f"https://api.github.com/repos/{repo}/pulls/{number}/commits",
+                params={"per_page": 100, "page": page},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            batch = resp.json()
+            commits += batch
+            if len(batch) < 100:
+                break
+        return commits
+
     def set_base(self, repo: str, number: int, base: str) -> None:
         """Open the PR against `base` instead (after its branch was moved on top of `base`)."""
         resp = self.session.patch(f"https://api.github.com/repos/{repo}/pulls/{number}", json={"base": base}, timeout=30)

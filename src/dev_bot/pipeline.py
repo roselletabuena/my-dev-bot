@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import guardrails, triage
+from . import guardrails, metering, triage
 from .atomic_commit import plan_atomic_commits
 from .config import Config, RepoConfig
 from .engine.base import CodeEngine, for_task, with_limits
@@ -100,11 +100,12 @@ class Pipeline:
         repo = self.cfg.repo_for(issue.project)
         if repo is None:
             return Outcome(issue.key, "skipped", f"no repo configured for Jira project {issue.project}")
-        try:
-            return self._process(issue, repo, slot)
-        except Exception as exc:  # one bad ticket must never stop the batch
-            log.exception("unexpected failure on %s", issue.key)
-            return self._fail(issue, f"Unexpected error: {exc}")
+        with metering.tracking(issue.key):
+            try:
+                return self._process(issue, repo, slot)
+            except Exception as exc:  # one bad ticket must never stop the batch
+                log.exception("unexpected failure on %s", issue.key)
+                return self._fail(issue, f"Unexpected error: {exc}")
 
     def _process(self, issue: Issue, repo: RepoConfig, slot: StackSlot | None) -> Outcome:
         satisfied = slot.satisfied if slot else frozenset()
@@ -327,5 +328,5 @@ class Pipeline:
 
     def _finish(self, outcome: Outcome) -> Outcome:
         if not self.dry_run:
-            self.state.record(outcome.key, outcome.status, outcome.detail, outcome.pr_url)
+            self.state.record(outcome.key, outcome.status, outcome.detail, outcome.pr_url, metering.elapsed())
         return outcome

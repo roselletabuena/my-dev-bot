@@ -15,6 +15,7 @@ import logging
 from dataclasses import dataclass, field
 
 from .epic import EpicReport, EpicVerdict, plan_epic
+from .metering import tracking
 from .pipeline import Pipeline, StackSlot
 from .prompt import build_epic_context_prompt
 from .restack import Restacked, restack
@@ -182,7 +183,8 @@ def _restack(pipeline: Pipeline, repo, story, branch: str, pr, tip: str, moved: 
         if not upstream or not repos.contains(repo, upstream, f"origin/{branch}"):
             upstream = f"origin/{tip}"  # its base was rewritten elsewhere: git drops the commits tip already has
         old = repos.sha(repo, f"origin/{branch}")
-        result = restack(pipeline, repo, story, branch, pr, tip, upstream)
+        with tracking(story.key):
+            result = restack(pipeline, repo, story, branch, pr, tip, upstream)
         if result.ok and not pipeline.dry_run:
             moved[branch] = old
     except Exception as exc:  # one PR that cannot be moved must not stop the Epic

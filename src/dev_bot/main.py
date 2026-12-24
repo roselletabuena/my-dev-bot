@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from datetime import date
 from pathlib import Path
 
 from .config import ConfigError, load_config
@@ -13,6 +14,8 @@ from .github import GitHubClient, resolve_token
 from .jira import JiraClient
 from .local_test import LocalTestError, local_test
 from .lock import LockHeld, RunLock
+from .metering import metered, tracking
+from .metrics import build_report
 from .notify import Notifier
 from .pipeline import Pipeline
 from .repo import RepoManager
@@ -30,19 +33,23 @@ def plan_epic_command(config_path: Path, key: str, use_engine: bool) -> int:
     """`dev-bot epic KEY --plan`: print the Epic's implementation plan. Read-only: no Jira writes, no git."""
     cfg = _load(config_path)
     jira = JiraClient(cfg.jira.base_url, cfg.secrets.jira_email, cfg.secrets.jira_api_token)
-    engine = engine_from_config(cfg) if use_engine else None
+    state = State(cfg.work_dir / "state.sqlite")  # only to record what the review cost
+    engine = metered(engine_from_config(cfg), state) if use_engine else None
     try:
         report = plan_epic(jira, engine, key, cfg)
     except EpicPlanError as exc:
         print(f"{key}: {exc}", file=sys.stderr)
         return 1
+    finally:
+        state.close()
     print(format_report(report, cfg.jira.base_url))
     return 1 if report.blocking else 0
 
 
 def _local_test(pipeline: Pipeline, config_path: Path, key: str) -> int:
     try:
-        print(local_test(pipeline, key, config_path.parent / ".env"))
+        with tracking(key):  # resolving a merge conflict is an engine call
+            print(local_test(pipeline, key, config_path.parent / ".env"))
     except LocalTestError as exc:
         print(f"{key}: local test not set up: {exc}", file=sys.stderr)
         return 1
@@ -91,19 +98,38 @@ def run_epic_command(
     return status
 
 
+def metrics_command(config_path: Path, since: str, use_github: bool) -> int:
+    """`dev-bot metrics`: how well the bot is doing. Reads the state database and, for PR status, GitHub."""
+    cfg = _load(config_path)
+    github = None
+    if use_github:
+        token = resolve_token(cfg.secrets.github_token)
+        if token:
+            github = GitHubClient(token)
+        else:
+            print("No GitHub token, so PR status is what was saved last time.", file=sys.stderr)
+    state = State(cfg.work_dir / "state.sqlite")
+    try:
+        print(build_report(state, github, cfg.git_user_email, since))
+    finally:
+        state.close()
+    return 0
+
+
 def build_pipeline(config_path: Path, dry_run: bool) -> Pipeline:
     cfg = _load(config_path)
     token = resolve_token(cfg.secrets.github_token)
     if not token:
         raise SystemExit("No GitHub token: set GITHUB_TOKEN or run `gh auth login`.")
     cfg.work_dir.mkdir(parents=True, exist_ok=True)
+    state = State(cfg.work_dir / "state.sqlite")
     return Pipeline(
         cfg=cfg,
         jira=JiraClient(cfg.jira.base_url, cfg.secrets.jira_email, cfg.secrets.jira_api_token),
         repos=RepoManager(cfg.work_dir, token=token, user_name=cfg.git_user_name, user_email=cfg.git_user_email, co_author_name=cfg.git_co_author_name, co_author_email=cfg.git_co_author_email),
         github=GitHubClient(token),
-        engine=engine_from_config(cfg),
-        state=State(cfg.work_dir / "state.sqlite"),
+        engine=metered(engine_from_config(cfg), state),
+        state=state,
         notifier=Notifier(cfg.secrets.slack_webhook),
         dry_run=dry_run,
     )
@@ -128,9 +154,14 @@ def main(argv: list[str] | None = None) -> int:
     epic.add_argument("--no-local", action="store_true", help="do not set up the local test branch afterwards")
     again = sub.add_parser("local", help="merge a built Epic's PRs onto a local test branch, set it up and start it")
     again.add_argument("key")
+    report = sub.add_parser("metrics", help="show PR rate, merge rate, rework, failures, and cost and time")
+    report.add_argument("--since", type=date.fromisoformat, help="only tickets worked on since this date (YYYY-MM-DD)")
+    report.add_argument("--no-github", action="store_true", help="do not ask GitHub; use the PR status saved last time")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(message)s")
+    if args.command == "metrics":
+        return metrics_command(args.config, args.since.isoformat() if args.since else "", not args.no_github)
     if args.command == "local":
         return local_command(args.config, args.key)
     if args.command == "epic":

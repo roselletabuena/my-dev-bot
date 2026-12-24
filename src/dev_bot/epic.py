@@ -18,6 +18,7 @@ from pathlib import Path
 from .config import Config
 from .engine.base import CodeEngine, for_task
 from .jira import Blocker, Issue, JiraClient
+from .metering import tracking
 from .prompt import build_epic_plan_prompt
 from .story import StoryContract, parse_story, shared_paths
 from .triage import extract_json
@@ -273,7 +274,8 @@ def plan_epic(
         report.verdict = verdict
     elif engine is not None and not report.problems:
         max_lines = repo.spec_max_diff_lines if repo else 1500
-        report.verdict = review_epic(for_task(engine, "epic_review"), epic, stories, order, max_lines, cfg.engine_timeout_s)
+        with tracking(epic.key):
+            report.verdict = review_epic(for_task(engine, "epic_review"), epic, stories, order, max_lines, cfg.engine_timeout_s)
     return report
 
 

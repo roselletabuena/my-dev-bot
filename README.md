@@ -26,6 +26,7 @@ dev-bot --dry-run epic VS-208       # build every story without Jira writes / pu
 dev-bot epic VS-208                 # for real: one draft PR per story, stacked
 dev-bot epic VS-208 --replan        # same, but review the Epic again instead of reusing the saved review
 dev-bot local VS-208                # only the local test step below, for an Epic that is already built
+dev-bot metrics                     # how well the bot is doing (below)
 ```
 `epic --plan` never writes to Jira or git. It reads the Epic's child issues and orders them into the stack they will be implemented in. "Is blocked by" links come first. Stories that name the same files under *Target Files* are kept in a fixed order, and otherwise backend goes before frontend. It also parses each story's Gherkin scenarios and Definition of Done (`story.py`). Without `--no-engine`, one engine call reviews the whole Epic: is it ready, which names and shapes the stories must share, and where they contradict each other. It exits 1 when the Epic cannot start (a link cycle, no repo for the project, or a not-ready review).
 
@@ -54,6 +55,21 @@ Verified commits: drop an SSH private key at `{work_dir}/signing_key` and add it
 GitHub (Settings -> SSH and GPG keys -> New SSH key -> key type **Signing Key**) on the account whose
 token pushes; the bot then signs every commit and GitHub shows it as **Verified**. No signing key
 there means commits are made unsigned, same as before.
+
+## Metrics
+`dev-bot metrics` prints a report. `--since 2026-12-01` keeps only tickets worked on from that day (UTC), and `--no-github` skips asking GitHub.
+
+| Metric | Meaning | Covers |
+|---|---|---|
+| Tickets that got a PR | Share of attempted tickets with a PR. Tickets only ever skipped as blocked are not counted. | all history |
+| Attempts per ticket | Runs per ticket, reruns included. | all history |
+| Merge rate | Merged, out of the PRs that are merged or closed. Open ones are not counted either way. | all history |
+| Merged PRs people edited | Merged PRs with a commit by a person on them. Merge commits, and commits by an author or account named `...-bot`, are not counted. A fix made elsewhere, or by rewriting the bot's commit, is not seen. | all history |
+| Cost and time per merged PR | All attempts at the ticket, averaged over merged tickets. A ticket with any unmeasured attempt is left out. | since metrics were added |
+| Why attempts failed | The recorded reason, grouped by the patterns in `metrics.py`. | all history |
+| Engine calls by task | Calls, time, cost and tokens for each kind of call. | since metrics were added |
+
+Every engine call is saved to `state.sqlite` in `work_dir`, including those of a dry run. Only the `claude` engine reports a cost, and it is the list price: on a subscription it is not your bill. A call that timed out reports no cost either.
 
 ## Models
 `[models.<engine>]` in `config.toml` picks a model for each kind of engine call; each engine reads its own table, so only those for `engine` and `fallback_engine` are used. `config.example.toml` has a full set for both engines: Gemini models for `antigravity`, Claude models for `claude`. Each entry is a model id, or `{ model = "...", effort = "..." }`.
