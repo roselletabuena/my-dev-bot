@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from .engine.base import CodeEngine, EngineResult, Limits, for_task, with_limits
+from .engine.base import CodeEngine, EngineResult, Limits, for_task, read_only, with_limits
 from .engine.fallback import FallbackEngine
 from .state import State
 
@@ -83,6 +83,11 @@ class MeteredEngine:
     def with_limits(self, limits: Limits) -> MeteredEngine:
         metered_engine = copy.copy(self)
         metered_engine.engine = with_limits(self.engine, limits)
+        return metered_engine
+
+    def read_only(self) -> MeteredEngine:
+        metered_engine = copy.copy(self)
+        metered_engine.engine = read_only(self.engine)
         return metered_engine
 
     def run(self, workdir: Path, prompt: str, timeout_s: int) -> EngineResult:

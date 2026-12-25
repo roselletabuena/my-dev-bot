@@ -102,6 +102,15 @@ def with_limits(engine: CodeEngine, limits: Limits | None) -> CodeEngine:
     return apply(limits) if limits and apply else engine
 
 
+def read_only(engine: CodeEngine) -> CodeEngine:
+    """`engine` for a review: it may read the checkout, not edit it or run commands.
+
+    An engine that cannot enforce this is returned unchanged, so give a review a checkout that is thrown away.
+    """
+    apply = getattr(engine, "read_only", None)
+    return apply() if apply else engine
+
+
 def run_cli(
     cmd: list[str], workdir: Path, timeout_s: int, stdin_text: str | None = None
 ) -> subprocess.CompletedProcess[str]:

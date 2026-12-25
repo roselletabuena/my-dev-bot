@@ -6,7 +6,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from .config import ConfigError, load_config
+from .config import Config, ConfigError, load_config
 from .engine import engine_from_config
 from .epic import EpicPlanError, format_report, plan_epic
 from .epic_run import format_run, run_epic
@@ -29,14 +29,29 @@ def _load(config_path: Path):
         raise SystemExit(f"config error in {config_path}: {exc}") from None
 
 
+def _github_token(cfg: Config) -> str:
+    token = resolve_token(cfg.secrets.github_token)
+    if not token:
+        raise SystemExit("No GitHub token: set GITHUB_TOKEN or run `gh auth login`.")
+    return token
+
+
+def _repo_manager(cfg: Config, token: str) -> RepoManager:
+    return RepoManager(
+        cfg.work_dir, token=token, user_name=cfg.git_user_name, user_email=cfg.git_user_email,
+        co_author_name=cfg.git_co_author_name, co_author_email=cfg.git_co_author_email,
+    )
+
+
 def plan_epic_command(config_path: Path, key: str, use_engine: bool) -> int:
-    """`dev-bot epic KEY --plan`: print the Epic's implementation plan. Read-only: no Jira writes, no git."""
+    """`dev-bot epic KEY --plan`: print the Epic's implementation plan. No Jira writes, no pushes; the review reads the code."""
     cfg = _load(config_path)
     jira = JiraClient(cfg.jira.base_url, cfg.secrets.jira_email, cfg.secrets.jira_api_token)
+    repos = _repo_manager(cfg, _github_token(cfg)) if use_engine else None
     state = State(cfg.work_dir / "state.sqlite")  # only to record what the review cost
     engine = metered(engine_from_config(cfg), state) if use_engine else None
     try:
-        report = plan_epic(jira, engine, key, cfg)
+        report = plan_epic(jira, engine, key, cfg, repos)
     except EpicPlanError as exc:
         print(f"{key}: {exc}", file=sys.stderr)
         return 1
@@ -118,15 +133,13 @@ def metrics_command(config_path: Path, since: str, use_github: bool) -> int:
 
 def build_pipeline(config_path: Path, dry_run: bool) -> Pipeline:
     cfg = _load(config_path)
-    token = resolve_token(cfg.secrets.github_token)
-    if not token:
-        raise SystemExit("No GitHub token: set GITHUB_TOKEN or run `gh auth login`.")
+    token = _github_token(cfg)
     cfg.work_dir.mkdir(parents=True, exist_ok=True)
     state = State(cfg.work_dir / "state.sqlite")
     return Pipeline(
         cfg=cfg,
         jira=JiraClient(cfg.jira.base_url, cfg.secrets.jira_email, cfg.secrets.jira_api_token),
-        repos=RepoManager(cfg.work_dir, token=token, user_name=cfg.git_user_name, user_email=cfg.git_user_email, co_author_name=cfg.git_co_author_name, co_author_email=cfg.git_co_author_email),
+        repos=_repo_manager(cfg, token),
         github=GitHubClient(token),
         engine=metered(engine_from_config(cfg), state),
         state=state,

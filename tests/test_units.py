@@ -12,6 +12,7 @@ from dev_bot.guardrails import check_changes
 from dev_bot.jira import JiraClient, adf_to_text
 from dev_bot.lock import LockHeld, RunLock
 from dev_bot.repo import Changes, RepoManager, slugify
+from dev_bot.state import State
 from dev_bot.triage import TriageError, check_readiness, extract_json
 
 
@@ -109,17 +110,17 @@ def test_extract_json_tolerates_noise():
     assert extract_json(noisy) == {"ready": False, "questions": ["why?"]}
 
 
-def test_triage_parse_failure_raises():
+def test_triage_parse_failure_raises(tmp_path):
     class Garbage:
         def run(self, workdir, prompt, timeout_s):
             from dev_bot.engine.base import EngineResult
             return EngineResult(ok=True, response="I think it's fine")
 
     with pytest.raises(TriageError):
-        check_readiness(Garbage(), make_issue(), 5)
+        check_readiness(Garbage(), make_issue(), tmp_path, 5)
 
 
-def test_triage_markdown_fallback():
+def test_triage_markdown_fallback(tmp_path):
     class MarkdownReady:
         def run(self, workdir, prompt, timeout_s):
             from dev_bot.engine.base import EngineResult
@@ -145,16 +146,16 @@ def test_triage_markdown_fallback():
                 ),
             )
 
-    r_ready = check_readiness(MarkdownReady(), make_issue(), 5)
+    r_ready = check_readiness(MarkdownReady(), make_issue(), tmp_path, 5)
     assert r_ready.ready and not r_ready.questions
 
-    r_not_ready = check_readiness(MarkdownNotReady(), make_issue(), 5)
+    r_not_ready = check_readiness(MarkdownNotReady(), make_issue(), tmp_path, 5)
     assert not r_not_ready.ready
     assert len(r_not_ready.questions) == 2
     assert "Where should this file live?" in r_not_ready.questions[0]
 
 
-def test_triage_ad4_style_markdown():
+def test_triage_ad4_style_markdown(tmp_path):
     """Reproduces the exact shape of engine output seen on AD-4 that crashed triage."""
     class AD4MarkdownReady:
         def run(self, workdir, prompt, timeout_s):
@@ -193,28 +194,28 @@ def test_triage_ad4_style_markdown():
                 ),
             )
 
-    r_ready = check_readiness(AD4MarkdownReady(), make_issue(), 5)
+    r_ready = check_readiness(AD4MarkdownReady(), make_issue(), tmp_path, 5)
     assert r_ready.ready and not r_ready.questions
 
-    r_not_ready = check_readiness(AD4MarkdownNotReady(), make_issue(), 5)
+    r_not_ready = check_readiness(AD4MarkdownNotReady(), make_issue(), tmp_path, 5)
     assert not r_not_ready.ready
     assert len(r_not_ready.questions) == 2
     assert "Figma link is missing" in r_not_ready.questions[0]
     assert "sizes and variants" in r_not_ready.questions[1]
 
 
-def test_triage_not_ready_always_has_a_question():
+def test_triage_not_ready_always_has_a_question(tmp_path):
     class Vague:
         def run(self, workdir, prompt, timeout_s):
             from dev_bot.engine.base import EngineResult
             return EngineResult(ok=True, response='{"ready": false}')
 
-    r = check_readiness(Vague(), make_issue(), 5)
+    r = check_readiness(Vague(), make_issue(), tmp_path, 5)
     assert not r.ready and r.questions
 
 
-def test_triage_ready_with_fake_engine():
-    assert check_readiness(FakeEngine(), make_issue(), 5).ready
+def test_triage_ready_with_fake_engine(tmp_path):
+    assert check_readiness(FakeEngine(), make_issue(), tmp_path, 5).ready
 
 
 def test_run_lock_blocks_second_holder(tmp_path):
@@ -481,3 +482,31 @@ def test_http_clients_open_a_new_connection_per_request():
 
     assert JiraClient("https://x.example", "a@b.c", "token").session.headers["Connection"] == "close"
     assert GitHubClient("token").session.headers["Connection"] == "close"
+
+
+def test_a_read_only_claude_call_gets_no_edit_command_or_mcp_tools(tmp_path, monkeypatch):
+    import subprocess
+    from dev_bot.engine import claude as claude_mod
+    from dev_bot.engine.base import for_task, read_only
+    from dev_bot.engine.fallback import FallbackEngine
+    from dev_bot.metering import metered
+
+    calls: list[list[str]] = []
+
+    def fake_run_cli(cmd, workdir, timeout_s, stdin_text=None):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"result": "ok"}', stderr="")
+
+    monkeypatch.setattr(claude_mod, "run_cli", fake_run_cli)
+    (tmp_path / ".git").write_text("gitdir: elsewhere", encoding="utf-8")  # a checkout, where commands are normally allowed
+    state = State(tmp_path / "s.sqlite")
+    engine = metered(FallbackEngine(claude_mod.ClaudeEngine(), claude_mod.ClaudeEngine()), state)  # as the bot wraps it
+
+    assert read_only(for_task(engine, "triage")).run(tmp_path, "hi", 60).ok
+    assert engine.run(tmp_path, "hi", 60).ok
+    state.close()
+
+    review, normal = calls
+    assert review[review.index("--tools") + 1] == "Read,Grep,Glob"
+    assert "--strict-mcp-config" in review and "--allowedTools" not in review
+    assert "--tools" not in normal and "--allowedTools" in normal  # the shared engine is unchanged

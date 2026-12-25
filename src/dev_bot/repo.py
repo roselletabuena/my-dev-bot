@@ -9,8 +9,10 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -133,6 +135,23 @@ class RepoManager:
         path = self.worktrees_dir / f"{slugify(branch)}-{int(time.time())}"
         self._git("worktree", "add", "-B", branch, str(path), f"origin/{base}", cwd=cache)
         return path
+
+    @contextmanager
+    def review_checkout(self, repo: RepoConfig, base_branch: str | None = None) -> Iterator[Path]:
+        """The code at `base_branch` on origin (the repo default if omitted), for a review to read; removed afterwards.
+
+        On no branch, so whatever a review does in it never reaches a ticket's branch. Kept outside
+        `worktrees_dir`: `epic --plan` takes no run lock, and a run starting meanwhile clears that folder.
+        """
+        cache = self.ensure_cache(repo)
+        parent = Path(tempfile.mkdtemp(prefix="dev-review-"))
+        path = parent / "repo"
+        try:
+            self._git("worktree", "add", "--detach", str(path), f"origin/{base_branch or repo.default_branch}", cwd=cache)
+            yield path
+        finally:
+            self.remove_worktree(repo, path)
+            shutil.rmtree(parent, ignore_errors=True)
 
     def is_ancestor(self, repo: RepoConfig, older: str, newer: str) -> bool:
         """True when origin's `newer` branch already contains every commit of origin's `older` branch."""

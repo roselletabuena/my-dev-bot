@@ -131,9 +131,11 @@ class Pipeline:
 
         self._claim(issue)
 
-        readiness = triage.check_readiness(
-            for_task(self.engine, "triage"), issue, self.cfg.engine_timeout_s, slot.context if slot else ""
-        )
+        # The check reads the code the ticket will be built on; for a story of an Epic, that is the stack so far.
+        with self.repos.review_checkout(repo, slot.base_branch if slot else None) as checkout:
+            readiness = triage.check_readiness(
+                for_task(self.engine, "triage"), issue, checkout, self.cfg.engine_timeout_s, slot.context if slot else ""
+            )
         if not readiness.ready:
             return self._bounce(issue, "The bot needs more detail before it can implement this", readiness.questions)
 

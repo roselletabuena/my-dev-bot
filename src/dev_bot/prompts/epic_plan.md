@@ -1,6 +1,6 @@
-{% from "_partials.md" import ticket_note, ticket %}
+{% from "_partials.md" import ticket_note, ticket, review_rules, product_bar %}
 EPIC PLAN for Jira epic {{ epic.key }} and its {{ stories | length }} child stories.
-CRITICAL: DO NOT call any tools, functions, or shell commands. DO NOT execute commands or modify files. Respond directly in text with the JSON object.
+{{ review_rules() }}
 {{ ticket_note() }}
 
 The epic:
@@ -20,12 +20,12 @@ Stories that name the same files:
 {% endfor %}
 {% endif %}
 
-Review the epic as a whole before any code is written. Later, a separate agent implements each story on its own, one at a time, seeing only that story's ticket and what you record here. Anything two stories must agree on has to be written down now.
+Review the epic as a whole, against the code, before any code is written. The checkout holds the stories marked already done; the others are not in it, so what an earlier story creates is not missing. Later, a separate agent implements each story on its own, one at a time, seeing only that story's ticket and what you record here. Anything two stories must agree on has to be written down now.
 Check:
-- ready: can every story that is not done be implemented without guessing (clear expected behavior, where it applies, acceptance criteria)? If not, ready is false and each question names the story key and says exactly what to answer.
-- contracts: names, types, fields, routes, props or error codes that one story creates and another story uses. Give the one name and shape every story must use.
-- conflicts: places where two stories, or a story and the epic, disagree: different names for the same thing, contradicting rules, or a dependency the order above gets wrong.
+- ready: go through every story that is not done, one by one, and look up the code it touches. Is a product decision missing in any of them? {{ product_bar() }} If one is missing, ready is false and each question names the story key and says exactly what to answer.
+- contracts: names, types, fields, routes, props or error codes that one story creates and another story uses. Give the one name and shape every story must use; where the code already has one, use that.
+- conflicts: places where two stories, a story and the epic, or a story and the code, disagree: different names for the same thing, contradicting rules, or a dependency the order above gets wrong.
 - oversized: stories too large for one reviewable pull request of about {{ max_lines }} changed lines including tests and spec documents, and how to split them.
 Reply with ONLY a JSON object:
 {"ready": true, "questions": [], "contracts": [{"name": "...", "owner": "<key of the story that creates it>", "used_by": ["<story key>"], "definition": "<the agreed name and shape>"}], "conflicts": [{"stories": ["<key>", "<key>"], "detail": "...", "resolution": "<what every story should do>"}], "oversized": [{"story": "<key>", "reason": "...", "split": "..."}]}
-Use empty lists where there is nothing to report. Output only the JSON object.
+Use empty lists where there is nothing to report. Once you have read the code, your final reply is only the JSON object.

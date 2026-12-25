@@ -7,7 +7,7 @@ import logging
 import re
 from pathlib import Path
 
-from .base import CodeEngine, EngineResult, Limits, for_task, with_limits
+from .base import CodeEngine, EngineResult, Limits, for_task, read_only, with_limits
 
 log = logging.getLogger("dev_bot")
 
@@ -49,6 +49,11 @@ class FallbackEngine:
     def with_limits(self, limits: Limits) -> FallbackEngine:
         engine = copy.copy(self)
         engine.primary, engine.fallback = with_limits(self.primary, limits), with_limits(self.fallback, limits)
+        return engine
+
+    def read_only(self) -> FallbackEngine:
+        engine = copy.copy(self)
+        engine.primary, engine.fallback = read_only(self.primary), read_only(self.fallback)
         return engine
 
     def run(self, workdir: Path, prompt: str, timeout_s: int) -> EngineResult:

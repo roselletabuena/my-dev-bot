@@ -186,6 +186,25 @@ def test_the_readiness_check_sees_what_the_epic_review_already_decided(make):
     assert "DECISIONS:" not in check  # that is for the coding step; the check replies with JSON only
 
 
+def test_each_story_is_checked_against_the_code_of_the_stories_under_it(make):
+    class Checking(StoryEngine):
+        checked: dict[str, list[str]] = {}
+
+        def run(self, workdir, prompt, timeout_s):
+            m = re.match(r"READINESS CHECK for Jira ticket (\S+)\.", prompt)
+            if m:
+                self.checked[m.group(1)] = sorted(p.name for p in (workdir / "src").iterdir())
+                (workdir / "src" / "stray.txt").write_text("a review must not leave anything behind\n")
+            return super().run(workdir, prompt, timeout_s)
+
+    pipeline, jira, gh, engine = make(three_stories(), engine=Checking())
+    run_epic(pipeline, "ELE-100")
+
+    assert engine.checked["ELE-1"] == ["app.txt"]
+    assert engine.checked["ELE-3"] == ["ELE-1.txt", "ELE-2.txt", "app.txt"]
+    assert not any("stray.txt" in files for files in engine.seen.values())
+
+
 def test_a_ticket_outside_an_epic_is_checked_on_its_own_text(build):
     pipeline, jira, gh, repos = build(FakeEngine())
     pipeline.process(make_issue())
