@@ -86,9 +86,10 @@ def run_epic(pipeline: Pipeline, key: str, use_engine: bool = True, replan: bool
 
     # The review is saved the first time it says "ready" and reused after that: stories built on
     # different days must agree on the same names, and a fresh review would word them differently.
+    # Skipping the review still uses a saved one: its contracts cost nothing and keep the names the same.
     saved = None if replan or not use_engine else state.load_epic_plan(key)
     verdict = EpicVerdict.from_dict(saved) if saved else None
-    report = plan_epic(pipeline.jira, pipeline.engine if use_engine else None, key, cfg, repos, verdict)
+    report = plan_epic(pipeline.jira, pipeline.engine if use_engine and not pipeline.skip_review else None, key, cfg, repos, verdict)
     run = EpicRun(report, dry_run=pipeline.dry_run)
     if report.blocking:
         return run

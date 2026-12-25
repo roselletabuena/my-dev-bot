@@ -25,6 +25,8 @@ dev-bot epic VS-208 --plan --no-engine   # same, deterministic checks only (no e
 dev-bot --dry-run epic VS-208       # build every story without Jira writes / push / PR
 dev-bot epic VS-208                 # for real: one draft PR per story, stacked
 dev-bot epic VS-208 --replan        # same, but review the Epic again instead of reusing the saved review
+dev-bot epic VS-208 --skip-review   # same, without the Epic review or the check before each story
+dev-bot ticket VS-123 --skip-review # one ticket, without the readiness check
 dev-bot local VS-208                # only the local test step below, for an Epic that is already built
 dev-bot metrics                     # how well the bot is doing (below)
 ```
@@ -104,6 +106,8 @@ commands from config -> re-verify diff -> commit (repo hooks run) -> push -> dra
 Failures comment on the ticket, move it to the `needs_info` status, keep the claim label, and notify Slack if configured.
 
 **Reviews read the code.** The Epic review and the readiness check run in a throwaway checkout of the code the work will be built on: the default branch, or for a story of an Epic the branch it is stacked on. They look up what the ticket touches, so they do not ask what the code answers, and they do ask when a ticket relies on code that does not exist, contradicts what the code does, or leaves a question open. With the `claude` engine they only have file-reading tools. `antigravity` has no such switch here: it is told not to change anything, and the checkout is deleted afterwards either way. One Epic review is capped at 150 turns and $10 (`REVIEW_LIMITS` in `epic.py`, `claude` only).
+
+`--skip-review` (on `epic` and `ticket`) builds without either review, for tickets you know are ready. An Epic's saved review is still used if there is one; without it, the stories get no shared contracts, so they may name the same thing differently. Blockers, link cycles, guardrails and `check_commands` still apply, and the engine can still hand a ticket back while building it. `--no-engine` is different: it skips only the Epic review, and ignores a saved one.
 
 ## `/speckit` repos (no orchestrator)
 A repo with `workflows = ["speckit"]` is not routed: after the readiness check, every ticket (stories and bugs alike, including each story of an Epic) runs the repo's own `/speckit` command (`.agents/workflows/speckit.md`, or else the skill `.agents/skills/speckit/SKILL.md`) in one engine call. The command's triage step picks the track (a command without one gets its triage rules from the repo's `instructions`); the bot tells it to leave worktrees, commits, the PR and Jira to the bot. Workflow labels such as `bot-bugfix` have no effect on these repos.

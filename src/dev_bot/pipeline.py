@@ -71,6 +71,7 @@ class Pipeline:
         state: State,
         notifier: Notifier,
         dry_run: bool = False,
+        skip_review: bool = False,
     ):
         self.cfg = cfg
         self.jira = jira
@@ -80,6 +81,7 @@ class Pipeline:
         self.state = state
         self.notifier = notifier
         self.dry_run = dry_run
+        self.skip_review = skip_review  # build without the readiness check (and, for an Epic, without its review)
 
     # -- batch ---------------------------------------------------------------------------------
     def run_once(self) -> list[Outcome]:
@@ -131,13 +133,17 @@ class Pipeline:
 
         self._claim(issue)
 
-        # The check reads the code the ticket will be built on; for a story of an Epic, that is the stack so far.
-        with self.repos.review_checkout(repo, slot.base_branch if slot else None) as checkout:
-            readiness = triage.check_readiness(
-                for_task(self.engine, "triage"), issue, checkout, self.cfg.engine_timeout_s, slot.context if slot else ""
-            )
-        if not readiness.ready:
-            return self._bounce(issue, "The bot needs more detail before it can implement this", readiness.questions)
+        if self.skip_review:
+            log.info("%s: readiness check skipped (--skip-review)", issue.key)
+        else:
+            # The check reads the code the ticket will be built on; for a story of an Epic, that is the stack so far.
+            with self.repos.review_checkout(repo, slot.base_branch if slot else None) as checkout:
+                readiness = triage.check_readiness(
+                    for_task(self.engine, "triage"), issue, checkout, self.cfg.engine_timeout_s,
+                    slot.context if slot else "",
+                )
+            if not readiness.ready:
+                return self._bounce(issue, "The bot needs more detail before it can implement this", readiness.questions)
 
         branch = self.branch_for(issue)
         worktree = self.repos.create_worktree(repo, branch, slot.base_branch if slot else None)

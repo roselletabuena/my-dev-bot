@@ -205,6 +205,45 @@ def test_each_story_is_checked_against_the_code_of_the_stories_under_it(make):
     assert not any("stray.txt" in files for files in engine.seen.values())
 
 
+def _reviews(engine):
+    return [p for p in engine.prompts if p.startswith(("EPIC PLAN", "READINESS CHECK"))]
+
+
+def test_skip_review_builds_the_epic_without_either_review(make):
+    pipeline, jira, gh, engine = make(three_stories(), engine=StoryEngine(ready=False))
+    pipeline.skip_review = True
+    run = run_epic(pipeline, "ELE-100")
+    assert [s for _, s in statuses(run)] == ["pr_opened"] * 3
+    assert _reviews(engine) == []
+    assert pipeline.state.load_epic_plan("ELE-100") is None  # a skipped review is not saved as a passed one
+
+
+def test_skip_review_still_uses_the_contracts_of_a_saved_review(make):
+    pipeline, jira, gh, engine = make(three_stories())
+    pipeline.state.save_epic_plan("ELE-100", json.loads(REVIEW))
+    pipeline.skip_review = True
+    run_epic(pipeline, "ELE-100")
+    assert _reviews(engine) == []
+    assert "UploadedMedia (owner ELE-1; used by ELE-2)" in engine.story_prompts["ELE-2"]
+
+
+def test_the_skip_review_flag_reaches_the_pipeline(monkeypatch):
+    seen = []
+
+    def stop(config, dry_run, skip_review=False):
+        seen.append(skip_review)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli, "build_pipeline", stop)
+    for argv in (["epic", "ELE-100", "--skip-review"], ["ticket", "ELE-1", "--skip-review"], ["ticket", "ELE-1"], ["run"]):
+        with pytest.raises(SystemExit):
+            cli.main(argv)
+    assert seen == [True, True, False, False]
+    with pytest.raises(SystemExit) as refused:  # reviewing again and not reviewing contradict each other
+        cli.main(["epic", "ELE-100", "--replan", "--skip-review"])
+    assert refused.value.code == 2 and len(seen) == 4
+
+
 def test_a_ticket_outside_an_epic_is_checked_on_its_own_text(build):
     pipeline, jira, gh, repos = build(FakeEngine())
     pipeline.process(make_issue())
@@ -472,5 +511,5 @@ def test_the_epic_command_runs_the_epic_unless_asked_only_to_plan(monkeypatch):
     assert cli.main(["epic", "ELE-100", "--plan"]) == 0
 
     (_, run_args, run_kw), (_, plan_args, plan_kw) = calls
-    assert run_args[1:3] == ("ELE-100", True) and run_kw == {"use_engine": False, "replan": True, "local": True}
+    assert run_args[1:3] == ("ELE-100", True) and run_kw == {"use_engine": False, "replan": True, "local": True, "skip_review": False}
     assert plan_args[1] == "ELE-100" and plan_kw == {"use_engine": True}
