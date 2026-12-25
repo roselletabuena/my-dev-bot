@@ -6,30 +6,85 @@ A human reviews and merges; the bot never merges and only pushes `bot/*` branche
 
 One bot instance serves any number of GitHub repos: each `[[repos]]` block in `config.toml` has its own Jira project(s), checks, path rules, workflows and skills (see [Repos](#repos)).
 
-## Setup
+## How to run it
+
+### 1. Install what it needs
+- **Python 3.11 or newer** and **git**.
+- **A coding agent**, installed and logged in: `claude` (Claude Code) or `agy` (Antigravity).
+- **GitHub access**: log in with the GitHub CLI (`gh auth login`), or create a token (step 3).
+- **A Jira API token** for the account the bot will use.
+- Whatever your target repos need to build and test (for example Node.js), because the bot runs their checks.
+
+### 2. Set up the project (first time only)
+In PowerShell, from this folder:
 ```powershell
 python -m venv .venv
-.venv\Scripts\python -m pip install -e ".[dev]"
-copy config.example.toml config.toml   # edit Jira URL/JQL, repo settings
-copy .env.example .env                 # JIRA_EMAIL, JIRA_API_TOKEN (GitHub falls back to `gh auth token`)
-.venv\Scripts\python -m pytest         # no network or engine credits needed
+.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+copy config.example.toml config.toml   # these two overwrite existing files: skip them if you already have yours
+copy .env.example .env
 ```
+In every new terminal, run `.venv\Scripts\Activate.ps1` first so the `dev-bot` command is found, and stay in this folder: the bot looks for `config.toml` here. Without activating, use `.venv\Scripts\dev-bot` instead.
 
-## Use
+### 3. Fill in `.env` (never commit it)
+| Name | Value |
+|---|---|
+| `JIRA_EMAIL`, `JIRA_API_TOKEN` | Required. The bot's Jira login. |
+| `GITHUB_TOKEN` | Optional. If empty, the bot uses your `gh` login. A fine-grained token needs read and write access to Contents and Pull requests on the target repos. |
+| `SLACK_WEBHOOK` | Optional. Where run summaries and failures are sent. |
+
+### 4. Fill in `config.toml`
+The comments in the file explain each setting. Check at least these:
+- `engine`: `claude` or `antigravity`. Delete `fallback_engine` if you only have one of them.
+- `[jira]`: `base_url` is your Jira site. The names under `[jira.transitions]` must match your Jira workflow.
+- One `[[repos]]` block per GitHub repo: `name` (`owner/repo`), `jira_projects`, `setup_commands`, `check_commands` and `allowed_paths`. Remove the example repos you do not use.
+
+### 5. Try it safely
 ```powershell
-dev-bot --dry-run ticket VS-123    # full run on one ticket, no Jira writes / push / PR
-dev-bot --dry-run run               # poll once, same dry behavior
-dev-bot run                         # for real
-dev-bot epic VS-208 --plan          # read-only: order an Epic's stories into one stack and review the Epic
-dev-bot epic VS-208 --plan --no-engine   # same, deterministic checks only (no engine call)
-dev-bot --dry-run epic VS-208       # build every story without Jira writes / push / PR
-dev-bot epic VS-208                 # for real: one draft PR per story, stacked
-dev-bot epic VS-208 --replan        # same, but review the Epic again instead of reusing the saved review
-dev-bot epic VS-208 --skip-review   # same, without the Epic review or the check before each story
-dev-bot ticket VS-123 --skip-review # one ticket, without the readiness check
-dev-bot local VS-208                # only the local test step below, for an Epic that is already built
-dev-bot metrics                     # how well the bot is doing (below)
+dev-bot epic VS-208 --plan          # review an Epic and show the build order; builds nothing
+dev-bot --dry-run ticket VS-123     # build one ticket, but no Jira changes, push or PR
 ```
+Both still use engine credits. `--dry-run` goes **before** the command name.
+
+### 6. Run it for real
+| I want to | Command |
+|---|---|
+| Build one ticket | `dev-bot ticket VS-123` |
+| Build a whole Epic, one draft PR per story | `dev-bot epic VS-208` |
+| Build every ticket marked for the bot | `dev-bot run` |
+| Review an Epic again after changing its tickets | `dev-bot epic VS-208 --replan` |
+| Skip the reviews because I know the tickets are ready | add `--skip-review` to `epic` or `ticket` |
+| Build an Epic without starting the app locally afterwards | `dev-bot epic VS-208 --no-local` |
+| Set up and start the local test branch of a built Epic | `dev-bot local VS-208` |
+| See how well the bot is doing | `dev-bot metrics` |
+
+`dev-bot run` picks up tickets that match `jql` in `config.toml`. With the example query, that means the label `dev-bot` and the status **Ready for Bot**. `ticket` and `epic` take the key you give them, whatever its label or status.
+
+When a PR is ready, review it and merge it yourself. Merge an Epic's PRs from the bottom of the stack up.
+
+### 7. Run it on a schedule (optional)
+This checks Jira every 15 minutes and writes to `logs\scheduler.log`. Use the full path to this folder:
+```powershell
+schtasks /Create /TN dev-bot /SC MINUTE /MO 15 /TR "C:\path\to\my-dev-bot\scripts\run-scheduled.cmd"
+```
+To pause `run` and `epic`, create an empty file named `.bot-paused` in `work_dir` (`~/.dev-bot` by default). Delete it to resume.
+
+### When something goes wrong
+| What you see | What to do |
+|---|---|
+| `dev-bot` is not recognized | Activate the environment: `.venv\Scripts\Activate.ps1`. |
+| `Activate.ps1` cannot be loaded | Run `Set-ExecutionPolicy -Scope Process Bypass` in that terminal, then activate again. |
+| `No GitHub token` | Run `gh auth login`, or set `GITHUB_TOKEN` in `.env`. |
+| `config error in config.toml` | The message names the setting to fix. |
+| `skipped: another run holds ...` | The bot is already running. Wait for it. If it crashed, the lock expires after 2 hours. |
+| The ticket got questions in a Jira comment | Answer them in the ticket description, then run the same command again. For `dev-bot run`, move it back to **Ready for Bot**. |
+| `Engine review: NOT READY` for an Epic | The questions are shown in the terminal, not in Jira. Answer them in the tickets, then run the Epic command again. |
+| The ticket failed | Read the Jira comment, fix the cause, then run `dev-bot ticket KEY`, or the Epic command again. For `dev-bot run`, also remove the `bot-claimed` label and move the ticket back to **Ready for Bot**. |
+| You need more detail | Add `-v` before the command name: `dev-bot -v ticket VS-123`. |
+
+The rest of this file is reference: how each part works and every setting.
+
+## Epics in detail
 `epic --plan` never writes to Jira or GitHub. It reads the Epic's child issues and orders them into the stack they will be implemented in. "Is blocked by" links come first. Stories that name the same files under *Target Files* are kept in a fixed order, and otherwise backend goes before frontend. It also parses each story's Gherkin scenarios and Definition of Done (`story.py`). Without `--no-engine`, one engine call reviews the whole Epic against the code on the repo's default branch: is it ready, which names and shapes the stories must share, and where they contradict each other. It exits 1 when the Epic cannot start (a link cycle, no repo for the project, or a not-ready review).
 
 `dev-bot epic KEY` (without `--plan`) plans the Epic the same way, then builds its stories one at a time (`epic_run.py`):
@@ -52,7 +107,7 @@ It exits 1 when the Epic cannot start, a story failed, or the local test step fa
 - Stop an app that is already running from that clone first, or the new one may refuse to start.
 
 Kill switch: create `~/.dev-bot/.bot-paused` (or whatever `work_dir` is) and runs exit immediately.
-Schedule `dev-bot run` every ~15 minutes with Windows Task Scheduler; an internal lock prevents overlaps.
+The kill switch does not stop `dev-bot ticket KEY`. An internal lock prevents overlapping runs. Developing the bot itself: `python -m pytest` needs no network or engine credits.
 
 Verified commits: drop an SSH private key at `{work_dir}/signing_key` and add its public half to
 GitHub (Settings -> SSH and GPG keys -> New SSH key -> key type **Signing Key**) on the account whose
