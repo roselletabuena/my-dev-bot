@@ -73,6 +73,11 @@ def build_epic_context_prompt(
     )
 
 
+def build_epic_decisions_prompt() -> str:
+    """Appended with the Epic context: decide what the ticket leaves open, and report it for the PR."""
+    return render("epic_decisions.md")
+
+
 ROUTING_CHOICES = ("bugfix", "amend", "feature", "task")
 
 

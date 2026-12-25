@@ -181,6 +181,9 @@ def test_the_readiness_check_sees_what_the_epic_review_already_decided(make):
     assert "UploadedMedia (owner ELE-1; used by ELE-2)" in check
     assert "two names for one field Resolution: use publicUrl" in check
     assert "do not ask about anything the contracts and resolutions above decide" in check
+    assert "Decide whether a product decision is missing" in check
+    assert "without guessing" not in check
+    assert "DECISIONS:" not in check  # that is for the coding step; the check replies with JSON only
 
 
 def test_a_ticket_outside_an_epic_is_checked_on_its_own_text(build):
@@ -188,6 +191,28 @@ def test_a_ticket_outside_an_epic_is_checked_on_its_own_text(build):
     pipeline.process(make_issue())
     check = next(p for p in pipeline.engine.prompts if p.startswith("READINESS CHECK"))
     assert "Epic" not in check
+    assert "implement without guessing" in check  # the looser bar is for Epic stories only
+    assert not any("DECISIONS:" in p for p in pipeline.engine.prompts)
+
+
+def test_the_pr_lists_what_the_engine_decided_on_its_own(make):
+    class Deciding(StoryEngine):
+        def run(self, workdir, prompt, timeout_s):
+            result = super().run(workdir, prompt, timeout_s)
+            if prompt.startswith("You are implementing Jira ticket ELE-1"):
+                assert "DECISIONS:" in prompt
+                result.response += "\n\n**DECISIONS:**\n- Logos sit in one row\n- Errors show inline\n\nDone."
+            elif prompt.startswith("You are implementing"):
+                result.response += "\nDECISIONS:\n- none"
+            return result
+
+    pipeline, jira, gh, engine = make(three_stories(), engine=Deciding())
+    run_epic(pipeline, "ELE-100")
+
+    first, second = gh.opened[0]["body"], gh.opened[1]["body"]
+    assert "## Decisions the bot made (please check)\n- Logos sit in one row\n- Errors show inline\n" in first
+    assert first.index("Decisions the bot made") < first.index("story 1 of 3")
+    assert "Decisions the bot made" not in second
 
 
 def test_the_pr_says_where_it_sits_in_the_stack(make):

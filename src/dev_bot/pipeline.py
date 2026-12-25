@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from .jira import Issue, JiraClient
 from .notify import Notifier
 from .orchestrator import RoutingError, route_ticket
 from .pr_description import build_description
-from .prompt import build_repair_prompt, build_stage_followup_prompt
+from .prompt import build_epic_decisions_prompt, build_repair_prompt, build_stage_followup_prompt
 from .repo import RepoManager, slugify
 from .skills import reported_skills
 from .state import State
@@ -23,6 +24,21 @@ log = logging.getLogger("dev_bot")
 
 ESCALATE_AFTER_REPAIRS = 2  # repair rounds beyond this use the "repair_escalated" model
 _STAGE_TASK = {"spec": "specify"}  # an amendment's "spec" stage is the same kind of work as "specify"
+_DECISIONS = re.compile(r"^[ \t#*`]*DECISIONS:[ \t*`]*$", re.IGNORECASE | re.MULTILINE)
+_BULLET = re.compile(r"(?:[-*]|\d+\.)\s+(.*\S)")
+
+
+def reported_decisions(reply: str) -> list[str]:
+    """The list under the engine's `DECISIONS:` line; empty when there is none."""
+    found = _DECISIONS.search(reply)
+    items: list[str] = []
+    for line in reply[found.end():].splitlines() if found else []:
+        bullet = _BULLET.match(line.strip())
+        if bullet:
+            items.append(bullet.group(1))
+        elif line.strip() and line.strip() != "```" or items:
+            break
+    return [i for i in items if i.strip(" .`*").lower() != "none"]
 
 
 @dataclass
@@ -135,7 +151,7 @@ class Pipeline:
             plan = build_plan(route, issue, repo, worktree, self.cfg, agents_md)
             if slot and slot.context:  # the Epic's shared contracts go to every stage that writes code
                 for stage in plan.stages:
-                    stage.prompt = f"{stage.prompt.rstrip()}\n\n{slot.context}"
+                    stage.prompt = f"{stage.prompt.rstrip()}\n\n{slot.context.rstrip()}\n\n{build_epic_decisions_prompt()}"
             return self._implement(issue, repo, plan, branch, worktree, base, slot)
         finally:
             self.repos.remove_worktree(repo, worktree)
@@ -152,6 +168,7 @@ class Pipeline:
             return self._fail(issue, f"Setup `{failed.command}` failed:\n{failed.output_tail}", plan.workflow)
 
         rules = plan.repo  # spec workflows may also write the spec folder, with a larger diff cap
+        decisions: list[str] = []  # what the engine says it chose where a story of an Epic left a detail open
         for stage in plan.stages:
             during = f" during the {stage.name} stage" if len(plan.stages) > 1 else ""
             engine = with_limits(for_task(self.engine, _STAGE_TASK.get(stage.name, stage.name)), stage.limits)
@@ -161,6 +178,7 @@ class Pipeline:
             if "SKILLS READ:" in stage.prompt:  # repo skills were offered: record what the engine says it used
                 used = reported_skills(result.response) or "(not reported)"
                 log.info("%s: %s stage, skills the engine reports reading: %s", issue.key, stage.name, used)
+            decisions += reported_decisions(result.response)
             handback = stage.halts(result.response)
             if handback:  # e.g. a bugfix the agent judged to need a product decision: no code, a human answers
                 return self._bounce(issue, "The bot stopped without changing code", [handback], plan.workflow)
@@ -185,6 +203,7 @@ class Pipeline:
                 if problems:
                     bullets = "\n".join(f"- {p}" for p in problems)
                     return self._fail(issue, f"Guardrails rejected the change{during}:\n{bullets}", plan.workflow)
+                decisions += reported_decisions(followup.response)
                 reply = f"{result.response}\n{followup.response}"  # the closing lines may be in either
                 problem = stage.verify(worktree, changes.files, reply)
                 if problem:
@@ -224,6 +243,9 @@ class Pipeline:
             repairs,
             self.cfg.engine_timeout_s,
         )
+        if slot and decisions:
+            listed = "\n".join(f"- {d}" for d in dict.fromkeys(decisions))
+            body = f"{body.rstrip()}\n\n## Decisions the bot made (please check)\n{listed}"
         if slot and slot.pr_note:
             body = f"{body.rstrip()}\n\n{slot.pr_note}"
         pr = self.github.open_draft_pr(
