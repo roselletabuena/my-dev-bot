@@ -8,6 +8,7 @@ from conftest import FakeEngine, make_issue
 from dev_bot.epic import EpicPlanError, format_report, order_stories, plan_epic, review_epic
 from dev_bot.jira import Blocker, JiraClient
 from dev_bot.prompt import build_epic_plan_prompt
+from dev_bot.repo import RepoManager
 from dev_bot.story import parse_story
 
 
@@ -114,10 +115,10 @@ def epic_and_stories():
     return epic, stories
 
 
-def test_the_engine_review_is_parsed_and_unusable_entries_are_dropped():
+def test_the_engine_review_is_parsed_and_unusable_entries_are_dropped(tmp_path):
     epic, stories = epic_and_stories()
     engine = FakeEngine(epic_plan=REVIEW)
-    verdict = review_epic(engine, epic, stories, order_of(*stories), 1500, 60)
+    verdict = review_epic(engine, epic, stories, order_of(*stories), tmp_path, 1500, 60)
 
     assert verdict.ready is False
     assert verdict.questions == ["ELE-2: which field name does the editor save?"]
@@ -128,24 +129,24 @@ def test_the_engine_review_is_parsed_and_unusable_entries_are_dropped():
     assert prompt.startswith("EPIC PLAN for Jira epic ELE-100 and its 2 child stories.")
 
 
-def test_questions_sent_as_objects_read_as_key_and_text():
+def test_questions_sent_as_objects_read_as_key_and_text(tmp_path):
     epic, stories = epic_and_stories()
     reply = '{"ready": false, "questions": [{"story": "ELE-1", "question": "Which route?"}, {"question": "Why?"}, {}]}'
-    verdict = review_epic(FakeEngine(epic_plan=reply), epic, stories, order_of(*stories), 1500, 60)
+    verdict = review_epic(FakeEngine(epic_plan=reply), epic, stories, order_of(*stories), tmp_path, 1500, 60)
     assert verdict.questions == ["ELE-1: Which route?", "Why?"]
 
 
-def test_not_ready_without_questions_still_asks_something():
+def test_not_ready_without_questions_still_asks_something(tmp_path):
     epic, stories = epic_and_stories()
-    verdict = review_epic(FakeEngine(epic_plan='{"ready": false}'), epic, stories, order_of(*stories), 1500, 60)
+    verdict = review_epic(FakeEngine(epic_plan='{"ready": false}'), epic, stories, order_of(*stories), tmp_path, 1500, 60)
     assert verdict.ready is False and verdict.questions
 
 
 @pytest.mark.parametrize("engine", [FakeEngine(epic_plan="I could not decide."), FakeEngine(fail=True)])
-def test_an_unusable_or_failed_review_raises(engine):
+def test_an_unusable_or_failed_review_raises(engine, tmp_path):
     epic, stories = epic_and_stories()
     with pytest.raises(EpicPlanError):
-        review_epic(engine, epic, stories, order_of(*stories), 1500, 60)
+        review_epic(engine, epic, stories, order_of(*stories), tmp_path, 1500, 60)
 
 
 def test_the_prompt_lists_stories_in_stack_order_and_marks_done_ones():
@@ -172,12 +173,17 @@ class EpicJira:
         return self.stories
 
 
-def test_plan_epic_reads_orders_and_reviews_without_writing(cfg):
+@pytest.fixture
+def repos(cfg, origin):
+    return RepoManager(cfg.work_dir, remote_url=lambda name: str(origin))
+
+
+def test_plan_epic_reads_orders_and_reviews_without_writing(cfg, repos):
     epic, stories = epic_and_stories()
     stories.append(make_issue("ELE-3", "FE: no detail", "ELE", "Make it nice", labels=["frontend"]))
     jira, engine = EpicJira(epic, stories), FakeEngine()
 
-    report = plan_epic(jira, engine, "ELE-100", cfg)
+    report = plan_epic(jira, engine, "ELE-100", cfg, repos)
 
     assert jira.calls == [("get_issue", "ELE-100"), ("children", "ELE-100")]  # reads only
     assert report.order.order == ["ELE-1", "ELE-2", "ELE-3"]
@@ -189,6 +195,31 @@ def test_plan_epic_reads_orders_and_reviews_without_writing(cfg):
     assert "https://x.atlassian.net/browse/ELE-100" in text
     assert "  2. ELE-2 [FE] FE: ELE-2" in text and "after ELE-1 (blocks)" in text
     assert "Engine review: READY" in text
+
+
+def test_the_review_reads_the_code_in_a_checkout_that_is_removed(cfg, repos):
+    class Reader(FakeEngine):
+        def run(self, workdir, prompt, timeout_s):
+            self.workdir, self.code = workdir, (workdir / "src" / "app.txt").read_text()
+            return super().run(workdir, prompt, timeout_s)
+
+    epic, stories = epic_and_stories()
+    engine = Reader()
+    plan_epic(EpicJira(epic, stories), engine, "ELE-100", cfg, repos)
+
+    assert engine.code == "hello\n"
+    assert not engine.workdir.parent.exists()
+    [prompt] = engine.prompts
+    assert "READ ONLY" in prompt and "DO NOT call any tools" not in prompt
+    assert "Is a product decision missing" in prompt  # the same bar as the check before each story
+
+
+def test_a_repo_that_cannot_be_checked_out_fails_the_review(cfg, tmp_path):
+    epic, stories = epic_and_stories()
+    broken, engine = RepoManager(cfg.work_dir, remote_url=lambda name: str(tmp_path / "nowhere")), FakeEngine()
+    with pytest.raises(EpicPlanError, match="could not check out acme/app"):
+        plan_epic(EpicJira(epic, stories), engine, "ELE-100", cfg, broken)
+    assert engine.prompts == []  # never reviewed blind
 
 
 def test_a_cycle_blocks_the_epic_and_skips_the_engine(cfg):
@@ -210,9 +241,9 @@ def test_an_epic_in_an_unconfigured_project_is_a_problem(cfg):
     assert "Engine review: skipped." in format_report(report)
 
 
-def test_a_review_marked_not_ready_blocks_the_epic(cfg):
+def test_a_review_marked_not_ready_blocks_the_epic(cfg, repos):
     epic, stories = epic_and_stories()
-    report = plan_epic(EpicJira(epic, stories), FakeEngine(epic_plan=REVIEW), "ELE-100", cfg)
+    report = plan_epic(EpicJira(epic, stories), FakeEngine(epic_plan=REVIEW), "ELE-100", cfg, repos)
     assert report.blocking
     text = format_report(report)
     assert "Engine review: NOT READY" in text

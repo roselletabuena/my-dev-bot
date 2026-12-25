@@ -6,8 +6,16 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .repo import slugify
+
 _KEY = re.compile(r"[A-Z][A-Z0-9]+-\d+")
 _FOLDER = re.compile(r"^(\d{3,})-")
+# A story tag opening a ticket summary: "BE 2.1:", "FE-1.6 -", "[BE]", "[FE 1.3]".
+_STORY_TAG = re.compile(
+    r"^\s*(?:[\[(]\s*(?:BE|FE)\b[^\])]*[\])](?:\s*\d+(?:\.\d+)+)?|(?:BE|FE)[\s_-]*\d+(?:[.-]\d+)*\b)[\s:|.–—-]*",
+    re.IGNORECASE,
+)
+_DANGLING = frozenset("a an and after as at before by for from in into of on or the to with".split())
 _TASK_OPEN = re.compile(r"^\s*[-*]\s*\[ \]", re.MULTILINE)
 _TASK_PREFIX = re.compile(r"^\s*[-*]\s*\[ \]\s*(?:T\d+\s*)?(?:\[[^\]]*\]\s*)*")
 _CHECK_COMMAND = re.compile(r"npm run|npx|quality gates?", re.IGNORECASE)
@@ -42,6 +50,17 @@ def list_specs(root: Path, spec_dir: str) -> list[Spec]:
     ]
 
 
+def short_name(summary: str, max_len: int = 40) -> str:
+    """The `short-name` of a spec folder: the summary without its story tag, cut at a whole word."""
+    full = slugify(_STORY_TAG.sub("", summary, count=1), max_len=len(summary) + len("change"))
+    if len(full) <= max_len:
+        return full
+    words = full[: max_len + 1].split("-")[:-1]  # the last piece is a partial word, or empty
+    while len(words) > 1 and words[-1] in _DANGLING:
+        words.pop()
+    return "-".join(words) or full[:max_len]  # a single word longer than the limit has to be cut
+
+
 def next_folder(root: Path, spec_dir: str, slug: str) -> str:
     """`NNN-slug` with NNN one past the highest existing number (folders without a spec.md count too)."""
     base = root / spec_dir
@@ -70,8 +89,8 @@ def unfinished_tasks(tasks_md: str, tag: str = "") -> list[str]:
 def is_check_task(line: str) -> bool:
     """A task that only runs the repo's checks ("Run quality gates (`npm run lint`, ...)").
 
-    The engine runs headless and cannot execute them, and the pipeline runs `check_commands` itself after
-    the stage, so such a task never blocks the implement stage.
+    The pipeline runs `check_commands` itself after the stage and does not take the engine's word for them,
+    so such a task never blocks the implement stage.
     """
     text = _TASK_PREFIX.sub("", line, count=1)
     return text[:4].lower() == "run " and bool(_CHECK_COMMAND.search(text))

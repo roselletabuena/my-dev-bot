@@ -132,13 +132,24 @@ class FakeGitHub:
     def __init__(self):
         self.opened: list[dict] = []
         self.existing: dict[str, PullRequest] = {}  # branch -> a PR that is already open for it
+        self.rebased: list[tuple[int, str]] = []  # (PR number, new base) for every PR moved to another base
+        self.comments: list[tuple[int, str]] = []
+
+    def set_base(self, repo, number, base):
+        self.rebased.append((number, base))
+        for pr in self.existing.values():
+            if pr.number == number:
+                pr.base = base
+
+    def comment(self, repo, number, body):
+        self.comments.append((number, body))
 
     def find_open_pr(self, repo, branch):
         return self.existing.get(branch)
 
     def open_draft_pr(self, repo, branch, base, title, body, labels=None):
         self.opened.append({"repo": repo, "branch": branch, "base": base, "title": title, "body": body})
-        pr = PullRequest(len(self.opened), f"https://github.com/{repo}/pull/{len(self.opened)}")
+        pr = PullRequest(len(self.opened), f"https://github.com/{repo}/pull/{len(self.opened)}", base)
         self.existing[branch] = pr  # like GitHub: the PR is now open
         return pr
 
@@ -161,7 +172,9 @@ class FakeEngine:
         stage_replies: dict[str, str] | None = None,  # prompt prefix -> reply text (default "done")
         epic_plan: str = EPIC_READY,  # raw reply to the EPIC PLAN prompt
         commit_plan: str | None = None,  # raw reply to the ATOMIC COMMITS prompt (None -> invalid/fallback)
+        followup_edits: dict[str, str] | None = None,  # files the STAGE FOLLOW-UP call adds
     ):
+        self.followup_edits = followup_edits or {}
         self.epic_plan = epic_plan
         self.commit_plan = commit_plan
         self.route = route
@@ -212,6 +225,12 @@ class FakeEngine:
             if self.description == "garbage":
                 return EngineResult(ok=True, response="Sure, here is a PR about greetings.")
             return EngineResult(ok=True, response=FILLED)
+        if prompt.startswith("STAGE FOLLOW-UP"):
+            for rel, content in self.followup_edits.items():
+                target = workdir / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            return EngineResult(ok=True, response="Added the missing files.")
         if prompt.startswith("REPAIR"):
             if self.repair_fail:
                 return EngineResult(ok=False, error="repair crashed")
@@ -229,6 +248,21 @@ class FakeEngine:
             git("add", "-A", cwd=workdir)
             git(*GIT_ID, "commit", "-m", "agent's own commit", cwd=workdir)
         return EngineResult(ok=True, response="Changed the greeting.")
+
+
+def conflicted_in(prompt: str) -> list[str]:
+    """The files a MERGE CONFLICTS prompt lists."""
+    listed = prompt.split("Conflicted files:\n", 1)[1].split("\n\n", 1)[0]
+    return [line[2:] for line in listed.splitlines() if line.startswith("- ")]
+
+
+def keep_both_sides(workdir: Path, prompt: str) -> EngineResult:
+    """Resolve a MERGE CONFLICTS prompt the simple way: drop the markers and keep both sides' lines."""
+    for rel in conflicted_in(prompt):
+        path = workdir / rel
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        path.write_text("".join(l for l in lines if not l.startswith(("<<<<<<<", "=======", ">>>>>>>"))), encoding="utf-8")
+    return EngineResult(ok=True, response="Kept both sides.")
 
 
 def make_issue(key="ELE-1", summary="Fix greeting", project="ELE", description="Say hello electa", **fields) -> Issue:

@@ -33,7 +33,7 @@ Method:
 - A regression test is mandatory for A.
 {% endif %}
 {{ rules(repo) }}
-- You cannot run commands; the bot runs the repo's checks afterwards, so write lint-clean, typed code.
+- Run the regression test and see it fail before the fix and pass after it. The bot runs the repo's checks again afterwards.
 {% if repo.spec_aware %}
 - Finish with a short plain-text report (root cause, spec changes, code changes, regression test) whose LAST line is exactly `CLASS: A`, `CLASS: B`, `CLASS: C` or `CLASS: D`.
 {%- else %}

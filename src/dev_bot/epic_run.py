@@ -15,18 +15,21 @@ import logging
 from dataclasses import dataclass, field
 
 from .epic import EpicReport, EpicVerdict, plan_epic
+from .metering import tracking
 from .pipeline import Pipeline, StackSlot
 from .prompt import build_epic_context_prompt
+from .restack import Restacked, restack
 
 log = logging.getLogger("dev_bot")
 
-BUILT = ("pr_opened", "dry_run_ok", "existing")  # statuses that leave the story's work available to later ones
+# statuses that leave the story's work available to later ones
+BUILT = ("pr_opened", "dry_run_ok", "existing", "restacked")
 
 
 @dataclass
 class StoryResult:
     key: str
-    status: str  # pr_opened | dry_run_ok | existing | needs_info | failed | skipped | deferred
+    status: str  # pr_opened | dry_run_ok | existing | restacked | restack_failed | needs_info | failed | skipped | deferred
     detail: str = ""
     pr_url: str | None = None
 
@@ -40,7 +43,7 @@ class EpicRun:
 
     @property
     def failed(self) -> bool:
-        return any(r.status == "failed" for r in self.results)
+        return any(r.status in ("failed", "restack_failed") for r in self.results)
 
 
 def _mentions(key: str, *values: object) -> bool:
@@ -83,9 +86,10 @@ def run_epic(pipeline: Pipeline, key: str, use_engine: bool = True, replan: bool
 
     # The review is saved the first time it says "ready" and reused after that: stories built on
     # different days must agree on the same names, and a fresh review would word them differently.
+    # Skipping the review still uses a saved one: its contracts cost nothing and keep the names the same.
     saved = None if replan or not use_engine else state.load_epic_plan(key)
     verdict = EpicVerdict.from_dict(saved) if saved else None
-    report = plan_epic(pipeline.jira, pipeline.engine if use_engine else None, key, cfg, verdict)
+    report = plan_epic(pipeline.jira, pipeline.engine if use_engine and not pipeline.skip_review else None, key, cfg, repos, verdict)
     run = EpicRun(report, dry_run=pipeline.dry_run)
     if report.blocking:
         return run
@@ -107,6 +111,7 @@ def run_epic(pipeline: Pipeline, key: str, use_engine: bool = True, replan: bool
     in_stack: list[str] = []  # stories whose work is in `tip`, oldest first
     contained: set[str] = set()  # stories whose work later stories may rely on (also dry-run successes)
     unbuilt: dict[str, str] = {}  # story -> status it ended in; its dependents are skipped
+    moved: dict[str, str] = {}  # branch restacked in this run -> the commit it pointed at before
     budget = cfg.daily_cap - state.count_today()
 
     def finish(story_key: str, status: str, detail: str = "", pr_url: str | None = None) -> None:
@@ -121,11 +126,19 @@ def run_epic(pipeline: Pipeline, key: str, use_engine: bool = True, replan: bool
 
         existing = github.find_open_pr(repo.name, branch)
         if existing:
-            finish(story_key, "existing", "already has an open PR", existing.url)
             if tip == repo.default_branch or repos.is_ancestor(repo, tip, branch):
-                tip, tip_key = branch, story_key
-                in_stack.append(story_key)
-                contained.add(story_key)
+                finish(story_key, "existing", "already has an open PR", existing.url)
+            elif cfg.paused_file.exists():
+                finish(story_key, "existing", f"has an open PR beside {tip}; not moved, the bot is paused", existing.url)
+                continue
+            else:  # it was built before the stories under it were retried: move it on top of them
+                if not _restack(pipeline, repo, by_key[story_key], branch, existing, tip, moved, finish):
+                    continue
+                if pipeline.dry_run:  # nothing was pushed, so the stack cannot grow on it
+                    continue
+            tip, tip_key = branch, story_key
+            in_stack.append(story_key)
+            contained.add(story_key)
             continue
 
         halt = "the bot is paused" if cfg.paused_file.exists() else "the daily ticket cap is reached" if budget <= 0 else ""
@@ -138,11 +151,8 @@ def run_epic(pipeline: Pipeline, key: str, use_engine: bool = True, replan: bool
             finish(story_key, "skipped", "depends on " + ", ".join(f"{d} ({unbuilt[d]})" for d in blocked_by))
             continue
         apart = [d for d in deps[story_key] if d not in contained]
-        if apart:
-            finish(
-                story_key, "skipped",
-                f"{', '.join(apart)} has a PR that is not under {tip}; rebase the stack, then run the Epic again",
-            )
+        if apart:  # only when its PR could not be moved yet: in a dry run, or while the bot is paused
+            finish(story_key, "skipped", f"{', '.join(apart)} has a PR that is not under {tip}")
             continue
 
         slot = StackSlot(
@@ -162,6 +172,30 @@ def run_epic(pipeline: Pipeline, key: str, use_engine: bool = True, replan: bool
 
     pipeline.notifier.send(format_run(run))
     return run
+
+
+def _restack(pipeline: Pipeline, repo, story, branch: str, pr, tip: str, moved: dict[str, str], finish) -> bool:
+    """Move the story's PR on top of `tip` and record the result. True when it now sits there (or would, in a dry run)."""
+    repos = pipeline.repos
+    # Replay only the story's own commits: those after the branch its PR is opened against, as that branch
+    # was when the story was built. A base moved earlier in this run is found by the commit it had before.
+    upstream = (moved.get(pr.base) or f"origin/{pr.base}") if pr.base else ""
+    try:
+        if not upstream or not repos.contains(repo, upstream, f"origin/{branch}"):
+            upstream = f"origin/{tip}"  # its base was rewritten elsewhere: git drops the commits tip already has
+        old = repos.sha(repo, f"origin/{branch}")
+        with tracking(story.key):
+            result = restack(pipeline, repo, story, branch, pr, tip, upstream)
+        if result.ok and not pipeline.dry_run:
+            moved[branch] = old
+    except Exception as exc:  # one PR that cannot be moved must not stop the Epic
+        log.exception("%s: could not move %s onto %s", story.key, branch, tip)
+        result = Restacked(False, str(exc))
+    if result.ok:
+        finish(story.key, "restacked" if not pipeline.dry_run else "existing", result.detail, pr.url)
+    else:
+        finish(story.key, "restack_failed", f"its PR is beside {tip} and could not be moved onto it: {result.detail}", pr.url)
+    return result.ok
 
 
 def _first_line(text: str, limit: int = 160) -> str:

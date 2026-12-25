@@ -6,7 +6,11 @@ import tomllib
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
-ALL_WORKFLOWS = ("bugfix", "feature", "amend", "task")
+from .engine.base import EFFORTS, TASKS, ModelChoice
+
+ENGINES = ("antigravity", "claude")
+ALL_WORKFLOWS = ("bugfix", "feature", "amend", "task")  # what the orchestrator routes between
+SPECKIT = "speckit"  # no routing: every ticket runs the repo's own `/speckit` command, which does its own triage
 _JIRA_PROJECT = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 PROJECTS_TOKEN = "{projects}"
 
@@ -30,6 +34,7 @@ class RepoConfig:
 
     # -- what makes one repo different from another ---------------------------------------------
     # Which workflows this repo runs. A repo without Spec Kit keeps only ["bugfix", "task"].
+    # ["speckit"] (on its own) skips the orchestrator and hands every ticket to the repo's `/speckit`.
     workflows: list[str] = field(default_factory=lambda: list(ALL_WORKFLOWS))
     # Extra environment for setup and check commands; "{work_dir}" expands to the bot's work_dir.
     env: dict[str, str] = field(default_factory=dict)
@@ -42,11 +47,15 @@ class RepoConfig:
     read_first: list[str] = field(default_factory=list)  # repo-relative files the engine reads before coding
     instructions: str = ""  # extra rules for the engine, specific to this repo
     transitions: dict[str, str] = field(default_factory=dict)  # per-repo override of [jira.transitions]
+    # After an Epic: merge its PRs onto a test branch in your own clone, set it up and start it (local_test.py).
+    local_checkout: str = ""  # path to that clone; empty = no local test step
+    local_setup_commands: list[str] = field(default_factory=list)  # e.g. install and migrate
+    local_run_command: str = ""  # starts the app and keeps running; empty = leave it to you
 
     @property
     def spec_aware(self) -> bool:
         """Does this repo keep Spec Kit specs the bot can amend (and a bugfix may need to update)?"""
-        return "amend" in self.workflows or "feature" in self.workflows
+        return any(w in self.workflows for w in ("amend", "feature", SPECKIT))
 
     def allows(self, workflow: str) -> bool:
         return workflow in self.workflows
@@ -57,7 +66,7 @@ class RepoConfig:
 
     def for_workflow(self, workflow: str) -> RepoConfig:
         """This repo's rules as they apply to `workflow`: spec workflows may also write the spec folder."""
-        if workflow not in ("feature", "amend"):
+        if workflow not in ("feature", "amend", SPECKIT):
             return self
         spec_root = self.spec_dir.strip("/") + "/"
         allowed = self.allowed_paths + [spec_root] if self.allowed_paths else []
@@ -96,7 +105,14 @@ class Config:
     repos: list[RepoConfig]
     secrets: Secrets = field(default_factory=Secrets)
     engine: str = "antigravity"
+    fallback_engine: str = ""  # takes over when `engine` is out of credits; empty = fail the ticket
+    # `[models.<engine>]`: engine name -> task (or "default") -> model. See engine.base.TASKS.
+    models: dict[str, dict[str, ModelChoice]] = field(default_factory=dict)
     engine_timeout_s: int = 900
+    # A `/speckit` run is a whole lifecycle in one engine call, so it gets its own, larger limits.
+    speckit_timeout_s: int = 7200
+    speckit_max_turns: int = 300  # claude engine only
+    speckit_max_budget_usd: float = 25.0  # claude engine only
     max_tickets_per_run: int = 3
     daily_cap: int = 10
     repair_rounds: int = 2  # how many times a failed check is fed back to the engine; 0 disables
@@ -110,6 +126,13 @@ class Config:
     @property
     def paused_file(self) -> Path:
         return self.work_dir / ".bot-paused"
+
+    def engine_models(self) -> dict[str, ModelChoice]:
+        """The per-task models for the engine in use; switching `engine` switches the whole set."""
+        return self.models.get(self.engine, {})
+
+    def fallback_models(self) -> dict[str, ModelChoice]:
+        return self.models.get(self.fallback_engine, {})
 
     def repo_for(self, jira_project: str) -> RepoConfig | None:
         for repo in self.repos:
@@ -153,6 +176,28 @@ def _repo_from_toml(raw: dict) -> RepoConfig:
     return RepoConfig(**raw)
 
 
+def _models_from_toml(raw: dict) -> dict[str, dict[str, ModelChoice]]:
+    models: dict[str, dict[str, ModelChoice]] = {}
+    for engine, table in raw.items():
+        if engine not in ENGINES or not isinstance(table, dict):
+            raise ConfigError(f"[models]: use [models.<engine>] tables, with engine one of {', '.join(ENGINES)}")
+        models[engine] = {}
+        for task, entry in table.items():
+            where = f"[models.{engine}] {task}"
+            if task != "default" and task not in TASKS:
+                raise ConfigError(f"{where}: unknown task; choose from default, {', '.join(TASKS)}")
+            if isinstance(entry, str):
+                entry = {"model": entry}
+            if not isinstance(entry, dict) or set(entry) - {"model", "effort"}:
+                raise ConfigError(f'{where}: expected "model-id" or {{ model = "...", effort = "..." }}')
+            if not all(isinstance(v, str) and v for v in entry.values()) or not entry:
+                raise ConfigError(f"{where}: model and effort must be non-empty strings")
+            if entry.get("effort", EFFORTS[0]) not in EFFORTS:
+                raise ConfigError(f"{where}: effort must be one of {', '.join(EFFORTS)}")
+            models[engine][task] = ModelChoice(**entry)
+    return models
+
+
 def _validate(jira: JiraConfig, repos: list[RepoConfig]) -> None:
     if not repos:
         raise ConfigError("no [[repos]] configured")
@@ -163,9 +208,12 @@ def _validate(jira: JiraConfig, repos: list[RepoConfig]) -> None:
             raise ConfigError(f'{where}: name must be "owner/repo"')
         if not repo.workflows:
             raise ConfigError(f"{where}: workflows must not be empty")
-        bad = [w for w in repo.workflows if w not in ALL_WORKFLOWS]
+        known = (*ALL_WORKFLOWS, SPECKIT)
+        bad = [w for w in repo.workflows if w not in known]
         if bad:
-            raise ConfigError(f"{where}: unknown workflow(s) {', '.join(bad)}; choose from {', '.join(ALL_WORKFLOWS)}")
+            raise ConfigError(f"{where}: unknown workflow(s) {', '.join(bad)}; choose from {', '.join(known)}")
+        if SPECKIT in repo.workflows and len(repo.workflows) > 1:  # there is nothing left to route between
+            raise ConfigError(f'{where}: "{SPECKIT}" replaces routing, so it must be the only workflow')
         for project in repo.jira_projects:
             if not _JIRA_PROJECT.match(project):
                 raise ConfigError(f"{where}: {project!r} is not a Jira project key")
@@ -200,7 +248,11 @@ def load_config(path: Path, env_file: Path | None = None) -> Config:
 
     scalar_keys = (
         "engine",
+        "fallback_engine",
         "engine_timeout_s",
+        "speckit_timeout_s",
+        "speckit_max_turns",
+        "speckit_max_budget_usd",
         "max_tickets_per_run",
         "daily_cap",
         "repair_rounds",
@@ -212,4 +264,8 @@ def load_config(path: Path, env_file: Path | None = None) -> Config:
     extra = {k: raw[k] for k in scalar_keys if k in raw}
     if "work_dir" in raw:
         extra["work_dir"] = Path(raw["work_dir"]).expanduser()
-    return Config(jira=jira, repos=repos, secrets=secrets, **extra)
+    fallback = extra.get("fallback_engine", "")
+    if fallback and (fallback not in ENGINES or fallback == extra.get("engine", Config.engine)):
+        raise ConfigError(f"fallback_engine: choose one of {', '.join(ENGINES)} that is not `engine`")
+    models = _models_from_toml(raw.get("models", {}))
+    return Config(jira=jira, repos=repos, secrets=secrets, models=models, **extra)

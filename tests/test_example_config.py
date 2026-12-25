@@ -13,6 +13,7 @@ def test_the_example_config_stays_loadable():
         "roselletabuena/hirangtally-fullstack",
         "roselletabuena/figma-to-react-design-system",
     ]
+    assert cfg.repos[0].workflows == ["speckit"]
     design = cfg.repos[1]
     assert design.workflows == ["bugfix", "task"] and not design.spec_aware and design.instructions.strip()
     assert cfg.search_jql().startswith('project in ("VS", "AD") AND')

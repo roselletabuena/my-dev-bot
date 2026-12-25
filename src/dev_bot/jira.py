@@ -83,7 +83,9 @@ class JiraClient:
         self.base_url = base_url.rstrip("/")
         self.session = session or requests.Session()
         self.session.auth = (email, api_token)
-        self.session.headers.update({"Accept": "application/json"})
+        # A fresh connection per request: one kept alive across a long engine call is dropped by the server
+        # meanwhile, and the next request on it fails with "Connection aborted" (ConnectionResetError).
+        self.session.headers.update({"Accept": "application/json", "Connection": "close"})
 
     def _url(self, path: str) -> str:
         return f"{self.base_url}/rest/api/3{path}"

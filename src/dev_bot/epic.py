@@ -4,27 +4,29 @@ The stories are implemented one after another, each on a branch stacked on the p
 so the order must respect every "is blocked by" link between them. Stories that name the same files are
 also kept in a fixed order, so the earlier one's change is the base the later one builds on.
 
-Nothing here writes to Jira or GitHub.
+The review reads the repo's default branch next to the tickets. Nothing here writes to Jira or GitHub.
 """
 
 from __future__ import annotations
 
 import heapq
 import logging
-import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .config import Config
-from .engine.base import CodeEngine
+from .engine.base import CodeEngine, Limits, for_task, read_only, with_limits
 from .jira import Blocker, Issue, JiraClient
+from .metering import tracking
 from .prompt import build_epic_plan_prompt
+from .repo import GitError, RepoManager
 from .story import StoryContract, parse_story, shared_paths
 from .triage import extract_json
 
 log = logging.getLogger("dev_bot")
 
 _SIDE_RANK = {"backend": 0, "": 1, "frontend": 2}  # tie-break: backend first, then unlabelled, then frontend
+REVIEW_LIMITS = Limits(max_turns=150, max_budget_usd=10.0)  # one call reads the code behind every story
 DEFAULT_QUESTION = "Please add the missing detail so every story can be implemented without guessing."
 
 
@@ -205,15 +207,15 @@ def _question(item: object) -> str:
 
 
 def review_epic(
-    engine: CodeEngine, epic: Issue, stories: list[Issue], order: EpicOrder, max_lines: int, timeout_s: int
+    engine: CodeEngine, epic: Issue, stories: list[Issue], order: EpicOrder, checkout: Path, max_lines: int,
+    timeout_s: int,
 ) -> EpicVerdict:
-    """Ask the engine to read the whole Epic once: is it ready, and what must the stories agree on?"""
+    """Ask the engine to read the whole Epic and the code in `checkout` once: is it ready, and what must the
+    stories agree on?"""
     by_key = {s.key: s for s in stories}
     ordered = [by_key[k] for k in order.order] + [by_key[k] for k in order.done]
     prompt = build_epic_plan_prompt(epic, ordered, order.overlaps, set(order.done), max_lines)
-    # Empty scratch dir, like the readiness check: the review needs the ticket text only.
-    with tempfile.TemporaryDirectory(prefix="dev-epic-", ignore_cleanup_errors=True) as scratch:
-        result = engine.run(Path(scratch), prompt, timeout_s)
+    result = with_limits(read_only(engine), REVIEW_LIMITS).run(checkout, prompt, timeout_s)
     if not result.ok:
         raise EpicPlanError(f"engine failed during the epic review: {result.error}")
     data = extract_json(result.response)
@@ -235,9 +237,12 @@ def review_epic(
 
 # -- the whole plan ----------------------------------------------------------------------------
 def plan_epic(
-    jira: JiraClient, engine: CodeEngine | None, key: str, cfg: Config, verdict: EpicVerdict | None = None
+    jira: JiraClient, engine: CodeEngine | None, key: str, cfg: Config, repos: RepoManager | None = None,
+    verdict: EpicVerdict | None = None,
 ) -> EpicReport:
-    """Read the Epic and its stories, order them, and (with an engine) review the Epic. Read-only.
+    """Read the Epic and its stories, order them, and (with an engine) review the Epic against the code.
+
+    Read-only for Jira and GitHub. `repos` supplies the code, so a review needs it.
 
     A `verdict` from an earlier review is used as it is, with no engine call, so a later run of the
     same Epic keeps the contracts the first run's stories were built against.
@@ -272,8 +277,15 @@ def plan_epic(
     if verdict is not None and not report.problems:
         report.verdict = verdict
     elif engine is not None and not report.problems:
-        max_lines = repo.spec_max_diff_lines if repo else 1500
-        report.verdict = review_epic(engine, epic, stories, order, max_lines, cfg.engine_timeout_s)
+        assert repo is not None and repos is not None  # a missing repo is reported as a problem above
+        reviewer = for_task(engine, "epic_review")
+        try:
+            with tracking(epic.key), repos.review_checkout(repo) as checkout:
+                report.verdict = review_epic(
+                    reviewer, epic, stories, order, checkout, repo.spec_max_diff_lines, cfg.engine_timeout_s
+                )
+        except GitError as exc:
+            raise EpicPlanError(f"could not check out {repo.name} for the epic review: {exc}") from exc
     return report
 
 

@@ -6,7 +6,7 @@ import json
 import re
 
 import pytest
-from conftest import FakeEngine, FakeGitHub, FakeJira, git, make_issue
+from conftest import FakeEngine, FakeGitHub, FakeJira, git, keep_both_sides, make_issue
 from test_epic import blocked_by, story
 
 from dev_bot import main as cli
@@ -45,13 +45,22 @@ class EpicRunJira(FakeJira):
 class StoryEngine(FakeEngine):
     """Implements each ticket by writing its own file, and records what the worktree held when it started."""
 
-    def __init__(self, fail_for=(), **kw):
+    def __init__(self, fail_for=(), shared=False, resolve="keep", **kw):
         super().__init__(epic_plan=REVIEW, **kw)
         self.fail_for = set(fail_for)
+        self.shared = shared  # every story also rewrites src/app.txt, so stories built apart conflict
+        self.resolve = resolve  # keep (both sides) | leave (the markers) | stray (also edits another file)
         self.seen: dict[str, list[str]] = {}
         self.story_prompts: dict[str, str] = {}
 
     def run(self, workdir, prompt, timeout_s):
+        if prompt.startswith("MERGE CONFLICTS"):
+            self.prompts.append(prompt)
+            if self.resolve == "leave":
+                return EngineResult(ok=True, response="Done.")
+            if self.resolve == "stray":
+                (workdir / "src" / "extra.txt").write_text("not asked for\n", encoding="utf-8")
+            return keep_both_sides(workdir, prompt)
         m = re.match(r"You are implementing Jira ticket (\S+) in", prompt)
         if not m:
             return super().run(workdir, prompt, timeout_s)
@@ -62,6 +71,8 @@ class StoryEngine(FakeEngine):
         if key in self.fail_for:
             return EngineResult(ok=False, error="credits exhausted")
         (workdir / "src" / f"{key}.txt").write_text(f"{key}\n", encoding="utf-8")
+        if self.shared:
+            (workdir / "src" / "app.txt").write_text(f"hello {key}\n", encoding="utf-8")
         return EngineResult(ok=True, response="Done.")
 
 
@@ -170,6 +181,67 @@ def test_the_readiness_check_sees_what_the_epic_review_already_decided(make):
     assert "UploadedMedia (owner ELE-1; used by ELE-2)" in check
     assert "two names for one field Resolution: use publicUrl" in check
     assert "do not ask about anything the contracts and resolutions above decide" in check
+    assert "Decide whether a product decision is missing" in check
+    assert "without guessing" not in check
+    assert "DECISIONS:" not in check  # that is for the coding step; the check replies with JSON only
+
+
+def test_each_story_is_checked_against_the_code_of_the_stories_under_it(make):
+    class Checking(StoryEngine):
+        checked: dict[str, list[str]] = {}
+
+        def run(self, workdir, prompt, timeout_s):
+            m = re.match(r"READINESS CHECK for Jira ticket (\S+)\.", prompt)
+            if m:
+                self.checked[m.group(1)] = sorted(p.name for p in (workdir / "src").iterdir())
+                (workdir / "src" / "stray.txt").write_text("a review must not leave anything behind\n")
+            return super().run(workdir, prompt, timeout_s)
+
+    pipeline, jira, gh, engine = make(three_stories(), engine=Checking())
+    run_epic(pipeline, "ELE-100")
+
+    assert engine.checked["ELE-1"] == ["app.txt"]
+    assert engine.checked["ELE-3"] == ["ELE-1.txt", "ELE-2.txt", "app.txt"]
+    assert not any("stray.txt" in files for files in engine.seen.values())
+
+
+def _reviews(engine):
+    return [p for p in engine.prompts if p.startswith(("EPIC PLAN", "READINESS CHECK"))]
+
+
+def test_skip_review_builds_the_epic_without_either_review(make):
+    pipeline, jira, gh, engine = make(three_stories(), engine=StoryEngine(ready=False))
+    pipeline.skip_review = True
+    run = run_epic(pipeline, "ELE-100")
+    assert [s for _, s in statuses(run)] == ["pr_opened"] * 3
+    assert _reviews(engine) == []
+    assert pipeline.state.load_epic_plan("ELE-100") is None  # a skipped review is not saved as a passed one
+
+
+def test_skip_review_still_uses_the_contracts_of_a_saved_review(make):
+    pipeline, jira, gh, engine = make(three_stories())
+    pipeline.state.save_epic_plan("ELE-100", json.loads(REVIEW))
+    pipeline.skip_review = True
+    run_epic(pipeline, "ELE-100")
+    assert _reviews(engine) == []
+    assert "UploadedMedia (owner ELE-1; used by ELE-2)" in engine.story_prompts["ELE-2"]
+
+
+def test_the_skip_review_flag_reaches_the_pipeline(monkeypatch):
+    seen = []
+
+    def stop(config, dry_run, skip_review=False):
+        seen.append(skip_review)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli, "build_pipeline", stop)
+    for argv in (["epic", "ELE-100", "--skip-review"], ["ticket", "ELE-1", "--skip-review"], ["ticket", "ELE-1"], ["run"]):
+        with pytest.raises(SystemExit):
+            cli.main(argv)
+    assert seen == [True, True, False, False]
+    with pytest.raises(SystemExit) as refused:  # reviewing again and not reviewing contradict each other
+        cli.main(["epic", "ELE-100", "--replan", "--skip-review"])
+    assert refused.value.code == 2 and len(seen) == 4
 
 
 def test_a_ticket_outside_an_epic_is_checked_on_its_own_text(build):
@@ -177,6 +249,28 @@ def test_a_ticket_outside_an_epic_is_checked_on_its_own_text(build):
     pipeline.process(make_issue())
     check = next(p for p in pipeline.engine.prompts if p.startswith("READINESS CHECK"))
     assert "Epic" not in check
+    assert "implement without guessing" in check  # the looser bar is for Epic stories only
+    assert not any("DECISIONS:" in p for p in pipeline.engine.prompts)
+
+
+def test_the_pr_lists_what_the_engine_decided_on_its_own(make):
+    class Deciding(StoryEngine):
+        def run(self, workdir, prompt, timeout_s):
+            result = super().run(workdir, prompt, timeout_s)
+            if prompt.startswith("You are implementing Jira ticket ELE-1"):
+                assert "DECISIONS:" in prompt
+                result.response += "\n\n**DECISIONS:**\n- Logos sit in one row\n- Errors show inline\n\nDone."
+            elif prompt.startswith("You are implementing"):
+                result.response += "\nDECISIONS:\n- none"
+            return result
+
+    pipeline, jira, gh, engine = make(three_stories(), engine=Deciding())
+    run_epic(pipeline, "ELE-100")
+
+    first, second = gh.opened[0]["body"], gh.opened[1]["body"]
+    assert "## Decisions the bot made (please check)\n- Logos sit in one row\n- Errors show inline\n" in first
+    assert first.index("Decisions the bot made") < first.index("story 1 of 3")
+    assert "Decisions the bot made" not in second
 
 
 def test_the_pr_says_where_it_sits_in_the_stack(make):
@@ -238,16 +332,81 @@ def test_running_it_again_picks_up_where_it_stopped(make, origin):
 
     run = run_epic(pipeline, "ELE-100")
 
-    # ELE-1 and ELE-4 already have PRs and are left alone; ELE-2 and ELE-3 are now built on ELE-1.
+    # ELE-1 is left alone; ELE-2 and ELE-3 are now built on ELE-1; ELE-4's PR, built beside them on ELE-1,
+    # is moved on top of ELE-3, so ELE-5 (which needs both) is built on it.
     assert statuses(run) == [
-        ("ELE-1", "existing"), ("ELE-2", "pr_opened"), ("ELE-3", "pr_opened"), ("ELE-4", "existing"), ("ELE-5", "skipped"),
+        ("ELE-1", "existing"), ("ELE-2", "pr_opened"), ("ELE-3", "pr_opened"), ("ELE-4", "restacked"), ("ELE-5", "pr_opened"),
     ]
-    b = {k: branch(pipeline, stories, k) for k in ("ELE-1", "ELE-2", "ELE-3")}
-    assert [(pr["branch"], pr["base"]) for pr in gh.opened[2:]] == [(b["ELE-2"], b["ELE-1"]), (b["ELE-3"], b["ELE-2"])]
-    # ELE-4's PR sits beside ELE-3, not under it, so ELE-5 (which needs both) is held for a person to rebase.
-    assert "ELE-4 has a PR that is not under" in run.results[4].detail
+    b = {k: branch(pipeline, stories, k) for k in ("ELE-1", "ELE-2", "ELE-3", "ELE-4", "ELE-5")}
+    assert [(pr["branch"], pr["base"]) for pr in gh.opened[2:]] == [
+        (b["ELE-2"], b["ELE-1"]), (b["ELE-3"], b["ELE-2"]), (b["ELE-5"], b["ELE-4"]),
+    ]
+    assert gh.rebased == [(2, b["ELE-3"])]  # ELE-4's PR is opened against ELE-3 now
+    assert git("rev-list", "--count", f"{b['ELE-3']}..{b['ELE-4']}", cwd=origin).strip() == "1"
+    assert "without conflicts" in gh.comments[0][1]
+    assert not any(p.startswith("MERGE CONFLICTS") for p in engine.prompts)
     assert not any(p.startswith("EPIC PLAN") for p in engine.prompts[before:])  # the saved review was reused
     assert "ELE-1" not in {m.group(1) for p in engine.prompts[before:] if (m := re.match(r"You are implementing Jira ticket (\S+)", p))}
+    assert not run.failed
+
+
+# -- restacking a PR that sits beside the stack ------------------------------------------------------
+def beside(make, origin, **engine_kw):
+    """ELE-4 built beside ELE-2 and ELE-3, every story changing src/app.txt; then ELE-2 is fixed and the Epic run again."""
+    stories = five_stories()
+    pipeline, jira, gh, engine = make(stories, StoryEngine(fail_for={"ELE-2"}, shared=True, **engine_kw))
+    run_epic(pipeline, "ELE-100")
+    engine.fail_for.clear()
+    b4 = branch(pipeline, stories, "ELE-4")
+    return pipeline, gh, engine, stories, b4, git("rev-parse", b4, cwd=origin).strip()
+
+
+def test_the_engine_resolves_conflicts_when_a_pr_is_moved_onto_the_stack(make, origin):
+    pipeline, gh, engine, stories, b4, _ = beside(make, origin)
+
+    run = run_epic(pipeline, "ELE-100")
+
+    assert statuses(run)[3:] == [("ELE-4", "restacked"), ("ELE-5", "pr_opened")]
+    assert "the engine resolved conflicts in src/app.txt" in run.results[3].detail
+    asked = next(p for p in engine.prompts if p.startswith("MERGE CONFLICTS"))
+    assert "- src/app.txt" in asked and "ELE-4: FE: ELE-4" in asked
+    moved = git("show", f"{b4}:src/app.txt", cwd=origin)
+    assert "hello ELE-3" in moved and "hello ELE-4" in moved and "<<<<<<<" not in moved
+    assert git("show", f"{b4}:src/ELE-3.txt", cwd=origin) == "ELE-3\n"  # it now has the stack under it
+    number, body = gh.comments[0]
+    assert number == 2 and "`src/app.txt`" in body and "review them closely" in body
+
+
+def test_a_resolution_that_leaves_markers_is_not_pushed(make, origin):
+    pipeline, gh, engine, stories, b4, before = beside(make, origin, resolve="leave")
+
+    run = run_epic(pipeline, "ELE-100")
+
+    assert statuses(run)[3:] == [("ELE-4", "restack_failed"), ("ELE-5", "skipped")]
+    assert "conflict markers are still in src/app.txt" in run.results[3].detail
+    assert "depends on ELE-4 (restack_failed)" in run.results[4].detail
+    assert git("rev-parse", b4, cwd=origin).strip() == before  # the PR is exactly as it was
+    assert gh.rebased == [] and gh.comments == [] and run.failed
+
+
+def test_a_resolution_that_touches_other_files_is_not_pushed(make, origin):
+    pipeline, gh, engine, stories, b4, before = beside(make, origin, resolve="stray")
+    run = run_epic(pipeline, "ELE-100")
+    assert run.results[3].status == "restack_failed"
+    assert "changed files that had no conflict: src/extra.txt" in run.results[3].detail
+    assert git("rev-parse", b4, cwd=origin).strip() == before
+
+
+def test_a_dry_run_tries_the_move_but_pushes_nothing(make, origin):
+    pipeline, gh, engine, stories, b4, before = beside(make, origin, resolve="leave")
+    run_epic(pipeline, "ELE-100")  # ELE-2 and ELE-3 are pushed; ELE-4 could not be moved
+    engine.resolve, pipeline.dry_run = "keep", True
+
+    run = run_epic(pipeline, "ELE-100")
+
+    assert run.results[3].status == "existing" and "dry run: moved onto" in run.results[3].detail
+    assert "ELE-4 has a PR that is not under" in run.results[4].detail  # nothing to build ELE-5 on
+    assert git("rev-parse", b4, cwd=origin).strip() == before and gh.rebased == []
 
 
 def test_the_review_is_kept_so_every_run_uses_the_same_contracts(make):
@@ -352,5 +511,5 @@ def test_the_epic_command_runs_the_epic_unless_asked_only_to_plan(monkeypatch):
     assert cli.main(["epic", "ELE-100", "--plan"]) == 0
 
     (_, run_args, run_kw), (_, plan_args, plan_kw) = calls
-    assert run_args[1:3] == ("ELE-100", True) and run_kw == {"use_engine": False, "replan": True}
+    assert run_args[1:3] == ("ELE-100", True) and run_kw == {"use_engine": False, "replan": True, "local": True, "skip_review": False}
     assert plan_args[1] == "ELE-100" and plan_kw == {"use_engine": True}

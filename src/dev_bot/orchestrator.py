@@ -1,4 +1,6 @@
-"""Decides which workflow a ticket gets: bugfix, a new Spec Kit feature, an amendment to an existing one, or a small task."""
+"""Decides which workflow a ticket gets: bugfix, a new Spec Kit feature, an amendment to an existing one, or a small task.
+
+A repo configured with `workflows = ["speckit"]` is not routed at all: its `/speckit` command triages."""
 
 from __future__ import annotations
 
@@ -7,7 +9,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import Config, RepoConfig
+from .config import SPECKIT, Config, RepoConfig
 from .engine.base import CodeEngine
 from .jira import Issue
 from .prompt import build_routing_prompt
@@ -17,6 +19,8 @@ from .triage import extract_json
 log = logging.getLogger("dev_bot")
 
 BUGFIX, FEATURE, AMEND, TASK = "bugfix", "feature", "amend", "task"
+# Where a repo keeps its `/speckit` command, first match wins: a workflow file, or a skill of that name.
+SPECKIT_COMMANDS = (".agents/workflows/speckit.md", ".agents/skills/speckit/SKILL.md")
 WORKFLOWS = (BUGFIX, FEATURE, AMEND, TASK)
 ROUTING_ORDER = (BUGFIX, AMEND, FEATURE, TASK)  # the order the classifier is offered them in
 
@@ -37,12 +41,24 @@ class Route:
     candidates: list[Spec] = field(default_factory=list, repr=False)
 
 
+def speckit_command(worktree: Path) -> str | None:
+    """The repo-relative path of the repo's `/speckit` command, or None when it has none."""
+    return next((path for path in SPECKIT_COMMANDS if (worktree / path).is_file()), None)
+
+
 def route_ticket(issue: Issue, worktree: Path, repo: RepoConfig, cfg: Config, engine: CodeEngine) -> Route:
     """Cheap, deterministic signals first; the engine is asked only when they leave it open.
 
     Only the workflows `repo.workflows` allows can be chosen, so a repo without Spec Kit is never
     sent down the feature/amend path.
     """
+    if repo.allows(SPECKIT):  # no labels, issue type or classifier: every ticket goes to the same command
+        if not speckit_command(worktree):
+            wanted = " or ".join(f"`{path}`" for path in SPECKIT_COMMANDS)
+            raise RoutingError(
+                [f"{repo.name} is set to run `/speckit`, but {wanted} is not on {repo.default_branch}. Restore it or change the repo's workflows."]
+            )
+        return Route(SPECKIT, f"{repo.name} sends every ticket to /speckit")
     allowed = [wf for wf in ROUTING_ORDER if repo.allows(wf)]
     specs = list_specs(worktree, repo.spec_dir) if repo.spec_aware else []
     text = f"{issue.summary}\n{issue.description}"

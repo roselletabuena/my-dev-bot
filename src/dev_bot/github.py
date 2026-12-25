@@ -10,6 +10,7 @@ import requests
 class PullRequest:
     number: int
     url: str
+    base: str = ""  # the branch it is opened against
 
 
 def resolve_token(configured: str = "") -> str:
@@ -31,6 +32,8 @@ class GitHubClient:
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
+                # See JiraClient: a connection kept alive across a long engine call goes stale.
+                "Connection": "close",
             }
         )
 
@@ -43,7 +46,39 @@ class GitHubClient:
         )
         resp.raise_for_status()
         prs = resp.json()
-        return PullRequest(prs[0]["number"], prs[0]["html_url"]) if prs else None
+        return PullRequest(prs[0]["number"], prs[0]["html_url"], prs[0]["base"]["ref"]) if prs else None
+
+    def get_pr(self, repo: str, number: int) -> dict:
+        resp = self.session.get(f"https://api.github.com/repos/{repo}/pulls/{number}", timeout=30)
+        resp.raise_for_status()
+        return resp.json()
+
+    def pr_commits(self, repo: str, number: int) -> list[dict]:
+        """The PR's commits (GitHub lists at most 250)."""
+        commits: list[dict] = []
+        for page in range(1, 4):
+            resp = self.session.get(
+                f"https://api.github.com/repos/{repo}/pulls/{number}/commits",
+                params={"per_page": 100, "page": page},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            batch = resp.json()
+            commits += batch
+            if len(batch) < 100:
+                break
+        return commits
+
+    def set_base(self, repo: str, number: int, base: str) -> None:
+        """Open the PR against `base` instead (after its branch was moved on top of `base`)."""
+        resp = self.session.patch(f"https://api.github.com/repos/{repo}/pulls/{number}", json={"base": base}, timeout=30)
+        resp.raise_for_status()
+
+    def comment(self, repo: str, number: int, body: str) -> None:
+        resp = self.session.post(
+            f"https://api.github.com/repos/{repo}/issues/{number}/comments", json={"body": body}, timeout=30
+        )
+        resp.raise_for_status()
 
     def convert_to_draft(self, repo: str, number: int) -> None:
         """Ensure the PR is marked as draft (best effort via gh CLI)."""
@@ -71,7 +106,7 @@ class GitHubClient:
         )
         resp.raise_for_status()
         data = resp.json()
-        pr = PullRequest(data["number"], data["html_url"])
+        pr = PullRequest(data["number"], data["html_url"], base)
         if labels:  # labels are best-effort: a missing label must not fail the PR
             self.session.post(
                 f"https://api.github.com/repos/{repo}/issues/{pr.number}/labels",

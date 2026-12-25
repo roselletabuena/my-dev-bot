@@ -32,6 +32,10 @@ def build_repair_prompt(issue: Issue, repo: RepoConfig, command: str, output: st
     return render("repair.md", issue=issue, repo=repo, command=command, output=output)
 
 
+def build_stage_followup_prompt(issue: Issue, repo: RepoConfig, stage: str, problem: str) -> str:
+    return render("stage_followup.md", issue=issue, repo=repo, stage=stage, problem=problem)
+
+
 def build_triage_prompt(issue: Issue, epic_context: str = "") -> str:
     """`epic_context`: for a story of an Epic, what the Epic's review already decided (see build_epic_context_prompt)."""
     return render("triage.md", issue=issue, epic_context=epic_context)
@@ -69,6 +73,11 @@ def build_epic_context_prompt(
     )
 
 
+def build_epic_decisions_prompt() -> str:
+    """Appended with the Epic context: decide what the ticket leaves open, and report it for the PR."""
+    return render("epic_decisions.md")
+
+
 ROUTING_CHOICES = ("bugfix", "amend", "feature", "task")
 
 
@@ -82,6 +91,27 @@ def build_bugfix_prompt(
 ) -> str:
     return render(
         "bugfix.md", issue=issue, repo=repo, agents_md=agents_md, spec_hint=spec_hint, guide=guide or Guidance()
+    )
+
+
+def build_speckit_prompt(
+    issue: Issue,
+    repo: RepoConfig,
+    command_path: str,
+    jira_url: str,
+    agents_md: str = "",
+    guide: Guidance | None = None,
+) -> str:
+    """The whole `/speckit` command for one ticket, with what a headless run under the bot changes about it."""
+    return render(
+        "speckit.md",
+        issue=issue,
+        repo=repo,
+        command_path=command_path,
+        spec_root=repo.spec_dir.strip("/"),
+        jira_url=jira_url,
+        agents_md=agents_md,
+        guide=guide or Guidance(),
     )
 
 

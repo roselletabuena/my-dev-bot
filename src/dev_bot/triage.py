@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import json
 import re
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .engine.base import CodeEngine
+from .engine.base import CodeEngine, read_only
 from .jira import Issue
 from .prompt import build_triage_prompt
 
@@ -137,10 +136,11 @@ def _parse_readiness_fallback(text: str) -> Readiness | None:
     return None
 
 
-def check_readiness(engine: CodeEngine, issue: Issue, timeout_s: int, epic_context: str = "") -> Readiness:
-    # Runs in an empty scratch dir: triage needs the ticket text only, never repo access.
-    with tempfile.TemporaryDirectory(prefix="dev-triage-", ignore_cleanup_errors=True) as scratch:
-        result = engine.run(Path(scratch), build_triage_prompt(issue, epic_context), timeout_s)
+def check_readiness(
+    engine: CodeEngine, issue: Issue, checkout: Path, timeout_s: int, epic_context: str = ""
+) -> Readiness:
+    """Is the ticket ready to implement on the code in `checkout`? (See `RepoManager.review_checkout`.)"""
+    result = read_only(engine).run(checkout, build_triage_prompt(issue, epic_context), timeout_s)
     if not result.ok:
         raise TriageError(f"engine failed during readiness check: {result.error}")
     data = extract_json(result.response)
